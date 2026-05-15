@@ -707,9 +707,9 @@ def fmmv(
     if opt is None:
         opt = BaseOptions()
     if isinstance(kernel, falkon.kernels.DiffKernel):
-        return KernelMmvFnFull.apply(kernel, opt, kwargs_m1, kwargs_m2, out, X1, X2, v, *kernel.diff_params.values()) # type: ignore
+        return KernelMmvFnFull.apply(kernel, opt, kwargs_m1, kwargs_m2, out, X1, X2, v, *kernel.diff_params.values())  # type: ignore
     else:
-        return KernelMmvFnFull.apply(kernel, opt, kwargs_m1, kwargs_m2, out, X1, X2, v) # type: ignore
+        return KernelMmvFnFull.apply(kernel, opt, kwargs_m1, kwargs_m2, out, X1, X2, v)  # type: ignore
 
 
 def fdmmv(

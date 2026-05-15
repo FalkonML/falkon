@@ -1,6 +1,5 @@
 import dataclasses
 import time
-import warnings
 from collections.abc import Callable
 from typing import Any
 
