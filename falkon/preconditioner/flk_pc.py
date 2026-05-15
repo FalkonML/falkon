@@ -99,7 +99,8 @@ class FalkonPreconditioner(Preconditioner):
             This vector should contain the weights corresponding to the Nystrom centers.
         """
         self.check_inputs(X, weight_vec)
-        C = self.init_kernel_mat(X)  # always F contiguous
+        C = self.init_kernel_mat(X)
+        kernel_dev = C.device
         M = C.shape[0]
         eps = self.params.pc_epsilon(C.dtype)
 
@@ -110,7 +111,7 @@ class FalkonPreconditioner(Preconditioner):
             # Save the diagonal which will be overwritten when computing A
             self.dT = C.diag()
 
-        with TicToc("Copy triangular", debug=self.params.debug):
+        with TicToc(f"Copy triangular ({kernel_dev})", debug=self.params.debug):
             # Copy lower(fC) to upper(fC):  upper(fC) = T.
             copy_triang(C, upper=False)
 

@@ -149,6 +149,7 @@ class LogisticPreconditioner(Preconditioner):
                 copy_triang(C, upper=False)
         else:
             C = self.fC
+            assert self.dT is not None
             if not self._use_cuda:
                 # Copy non-necessary for cuda since LAUUM will do the copying
                 with TicToc("Copy triangular", debug=self.params.debug):
