@@ -146,7 +146,7 @@ def laplacian_core(mat1: torch.Tensor, mat2: torch.Tensor, out: torch.Tensor | N
         out = torch.zeros(
             list(mat1.shape[:-1]) + [mat2.shape[-2]], dtype=mat1.dtype, device=mat1.device,
         )
-    c_ext.cdist_l1_out(mat1_div_sig, mat2_div_sig, out)
+    out = manhattan_dist(mat1_div_sig, mat2_div_sig, out)
     if out_is_none:
         out = out.neg()
     else:
