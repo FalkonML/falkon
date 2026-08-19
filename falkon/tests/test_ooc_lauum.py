@@ -100,6 +100,20 @@ class TestOOCLauum:
 
     @pytest.mark.parametrize("dtype", [np.float32, pytest.param(np.float64, marks=pytest.mark.full())])
     @pytest.mark.parametrize("order", ["F", "C"])
+    def test_serial_lauum(self, dtype, order, get_mat, expected_lower):
+        omat = get_mat(order=order, dtype=dtype)
+        mat = get_mat(order=order, dtype=dtype).pin_memory()
+
+        gpu_info = [v for k, v in devices.get_device_info(FalkonOptions()).items() if k >= 0]
+        for g in gpu_info:
+            g.usable_memory = g.free_memory * 0.8
+        _serial_lauum_runner(A=mat, gpu_info=gpu_info[0])
+        torch.cuda.synchronize()
+        np.testing.assert_allclose(np.tril(omat, k=-1), np.tril(mat.numpy(), k=-1), rtol=self.rtol[dtype])
+        np.testing.assert_allclose(np.triu(mat.numpy()), np.tril(expected_lower).T, rtol=self.rtol[dtype])
+
+    @pytest.mark.parametrize("dtype", [np.float32, pytest.param(np.float64, marks=pytest.mark.full())])
+    @pytest.mark.parametrize("order", ["F", "C"])
     @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
     def test_no_overwrite(self, dtype, order, get_mat, expected_lower, expected_upper, device):
         omat = get_mat(order=order, dtype=dtype)
