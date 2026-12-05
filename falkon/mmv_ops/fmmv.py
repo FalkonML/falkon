@@ -69,7 +69,7 @@ def _mmv_blk_sizes(
     is_differentiable: bool,
 ) -> tuple[int, int, int]:
     extra_mem = kernel.extra_mem(is_differentiable, dtype)
-    normal_mem = defaultdict(int)
+    normal_mem: dict[str, float] = defaultdict(int)
     normal_mem["nm"] = 1  # kernel block
     multiplier = 1
     if is_differentiable:

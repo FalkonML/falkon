@@ -2,7 +2,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import h5py
-from torchvision import models, transforms
+from torchvision import models
+import torchvision.transforms.v2 as transforms
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
@@ -29,8 +30,8 @@ def get_feature_extractor(device):
 # 2. Image preprocessing
 # -------------------------
 transform = transforms.Compose([
-    transforms.Resize((224, 224)),
     transforms.ToTensor(),
+    transforms.Resize((224, 224)),
     transforms.Normalize(
         mean=[0.485, 0.456, 0.406],
         std=[0.229, 0.224, 0.225]
