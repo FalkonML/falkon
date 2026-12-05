@@ -5,6 +5,7 @@ from typing import Optional
 import torch
 
 from falkon import c_ext
+from falkon.la_helpers.cpu_potrf import cpu_potrf
 
 __all__ = (
     "zero_triang",
@@ -99,7 +100,7 @@ def potrf(mat: torch.Tensor, upper: bool, clean: bool, overwrite: bool, cuda: bo
         raise NotImplementedError(
             "'potrf' is only implemented for CPU tensors. See the ooc_ops module for CUDA implementations."
         )
-    return c_ext.potrf(mat, upper=upper, clean=clean, overwrite=overwrite)
+    return cpu_potrf(mat, upper, clean, overwrite)
 
 
 def trsm(v: torch.Tensor, A: torch.Tensor, alpha: float, lower: int = 0, transpose: int = 0) -> torch.Tensor:

@@ -214,6 +214,8 @@ class TestPotrf:
         our_chol = potrf(inpt, upper=True, clean=clean, overwrite=overwrite, cuda=False)
         if overwrite:
             assert inpt.data_ptr() == our_chol.data_ptr(), "Overwriting failed"
+        else:
+            assert inpt.data_ptr() != our_chol.data_ptr(), "Copying failed"
 
         if clean:
             torch.testing.assert_close(exp_upper.to(our_chol.dtype), our_chol, rtol=self.rtol[dtype], atol=0)

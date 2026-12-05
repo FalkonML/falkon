@@ -7,24 +7,6 @@
 namespace falkon {
 namespace ops {
 
-at::Tensor potrf(
-        at::Tensor &mat,
-        bool upper,
-        bool clean,
-        bool overwrite) {
-    static auto op = c10::Dispatcher::singleton()
-                       .findSchemaOrThrow("falkon::potrf", "")
-                       .typed<decltype(potrf)>();
-    at::AutoDispatchBelowAutograd guard;
-    at::tracer::impl::NoTracerDispatchMode tracer_guard;
-    return op.call(
-        mat,
-        upper,
-        clean,
-        overwrite
-    );
-}
-
 at::Tensor parallel_potrf(
      c10::IntArrayRef devices,
      c10::IntArrayRef block_starts,
@@ -50,8 +32,6 @@ at::Tensor parallel_potrf(
 }
 
 TORCH_LIBRARY_FRAGMENT(falkon, m) {
-  m.def(TORCH_SELECTIVE_SCHEMA(
-      "falkon::potrf(Tensor(a!) mat, bool upper, bool clean, bool overwrite) -> Tensor(a!)"));
   m.def(TORCH_SELECTIVE_SCHEMA(
       "falkon::parallel_potrf(int[] devices, int[] block_starts, int[] block_ends, int[] block_sizes, int[] block_devices, int[] block_ids, Tensor(a!) A) -> Tensor(a!)"));
 }
