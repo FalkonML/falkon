@@ -5,18 +5,24 @@ Copyright (c) 2022 Ruilong Li, UC Berkeley.
 Copyright (c) 2023 Giacomo Meanti
 """
 
+import ctypes
 import glob
 import importlib.machinery
 import json
 import os
-import os.path as osp
 import shutil
 import warnings
 from subprocess import DEVNULL, call
 from typing import Optional
 
+import torch
 import torch.cuda
-from torch.utils.cpp_extension import _get_build_directory, load
+from torch.utils.cpp_extension import (
+    CUDA_HOME,
+    TORCH_LIB_PATH,
+    _get_build_directory,
+    load,
+)
 
 
 def _get_extension_path(lib_name):
@@ -55,8 +61,6 @@ def cuda_toolkit_version():
 
 
 def torch_version():
-    import torch
-
     version = torch.__version__
     split_version = version.split(".")
     # With torch 1.10.0 the version 'number' include CUDA version (e.g. '1.10.0+cu102').
@@ -76,27 +80,46 @@ def lib_from_oserror(exc: OSError) -> Optional[str]:
     return lib_wext
 
 
+def _preload_torch_cuda_linalg() -> None:
+    """Load torch's lazily-loaded linalg library before the extension.
+
+    _C.so links against libtorch_cuda_linalg, but torch only loads that library
+    on first use and _C.so has no rpath to torch/lib. Loading it first lets the
+    dynamic loader reuse the already-loaded copy. No-op on CPU-only torch,
+    where the file doesn't exist.
+    """
+    for path in glob.glob(os.path.join(TORCH_LIB_PATH, "*torch_cuda_linalg*")):
+        try:
+            ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+        except OSError:
+            pass  # load_library below will raise the real, informative error
+        return
+
+
+def _get_cuda_lib(cuda_home: str | None) -> list[str]:
+    # Candidate CUDA library dirs, in order of preference; keep those that exist.
+    cuda_lib_dirs = []
+    if cuda_home is not None:
+        cuda_lib_dirs = [
+            d
+            for d in (
+                os.path.join(cuda_home, "lib64"),
+                os.path.join(cuda_home, "targets", "x86_64-linux", "lib"),
+                os.path.join(cuda_home, "lib"),
+            )
+            if os.path.isdir(d)
+        ]
+    return cuda_lib_dirs
+
+
 _HAS_EXT = False
 
 try:
     if not _HAS_EXT:
         # try to import the compiled module (via setup.py)
         lib_path = _get_extension_path("_C")
-        try:
-            torch.ops.load_library(lib_path)
-        except OSError as e:
-            # Hack: usually ld can't find torch_cuda_linalg.so which is in TORCH_LIB_PATH
-            # if we load it first, then load_library will work.
-            # TODO: This will only work on linux.
-            if (missing_lib := lib_from_oserror(e)).startswith("libtorch_cuda_linalg"):
-                import ctypes
-
-                from torch.utils.cpp_extension import TORCH_LIB_PATH
-
-                ctypes.CDLL(os.path.join(TORCH_LIB_PATH, missing_lib))
-                torch.ops.load_library(lib_path)
-            else:
-                raise
+        _preload_torch_cuda_linalg()
+        torch.ops.load_library(lib_path)
 
         _HAS_EXT = True
 
@@ -123,10 +146,10 @@ except ImportError:
     ext_dir = os.path.dirname(os.path.abspath(__file__))
     pt_version = torch_version()
     sources = (
-        glob.glob(osp.join(ext_dir, "ops", "cpu", "*.cpp"))
-        + glob.glob(osp.join(ext_dir, "ops", "autograd", "*.cpp"))
-        + glob.glob(osp.join(ext_dir, "ops", "*.cpp"))
-        + glob.glob(osp.join(ext_dir, "*.cpp"))
+        glob.glob(os.path.join(ext_dir, "ops", "cpu", "*.cpp"))
+        + glob.glob(os.path.join(ext_dir, "ops", "autograd", "*.cpp"))
+        + glob.glob(os.path.join(ext_dir, "ops", "*.cpp"))
+        + glob.glob(os.path.join(ext_dir, "*.cpp"))
     )
     extra_cflags = [
         "-O3",
@@ -138,27 +161,22 @@ except ImportError:
     extra_include_paths = []
     extra_cuda_cflags = []
     if cuda_toolkit_available():
-        sources.extend(glob.glob(osp.join(ext_dir, "ops", "cuda", "*.cu")))
+        sources.extend(glob.glob(os.path.join(ext_dir, "ops", "cuda", "*.cu")))
         extra_cflags += ["-DWITH_CUDA=1"]
         extra_cuda_cflags += ["--expt-relaxed-constexpr", "--extended-lambda"]
-        from torch.utils.cpp_extension import CUDA_HOME, TORCH_LIB_PATH
+        cuda_lib_dirs = _get_cuda_lib(CUDA_HOME)
+        for d in cuda_lib_dirs:
+            extra_ldflags += [f"-L{d}", f"-Wl,-rpath,{d}"]
 
         extra_ldflags += [
-            "-L",
-            os.path.join(CUDA_HOME, "lib"),
-            "-L",
-            TORCH_LIB_PATH,
-            "-Wl,-rpath",
-            TORCH_LIB_PATH,
-            "-l",
-            "cusparse",
-            "-l",
-            "cublas",
-            "-l",
-            "cusolver",
+            f"-L{TORCH_LIB_PATH}",
+            f"-Wl,-rpath{TORCH_LIB_PATH}",
+            "-lcusparse",
+            "-lcublas",
+            "-lcusolver",
         ]
-        if torch.__version__ >= (1, 12):
-            extra_ldflags.extend(["-l", "torch_cuda_linalg"])
+        if glob.glob(os.path.join(TORCH_LIB_PATH, "*torch_cuda_linalg*")):
+            extra_ldflags.append("-ltorch_cuda_linalg")
     else:
         warnings.warn("No CUDA toolkit found. Falkon will only run on the CPU.")
 
