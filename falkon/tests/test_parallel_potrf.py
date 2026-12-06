@@ -152,28 +152,28 @@ def test_simulator_catches_missing_waits():
     assert failures == 5
 
 
+def test_requires_cuda_python(monkeypatch):
+    from falkon.ooc_ops import parallel_potrf as module
+
+    monkeypatch.setattr(module, "cudart", None)
+    with pytest.raises(ImportError, match="cuda-python"):
+        module.parallel_potrf(torch.eye(4).T, [2, 2], [0])
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # CUDA tests
 # ---------------------------------------------------------------------------------------------------------------
 
 if decide_cuda():
-    from falkon.ooc_ops.parallel_potrf import parallel_potrf, parallel_potrf_runner, potrf_max_block_size
+    from falkon.ooc_ops.parallel_potrf import cudart, parallel_potrf, parallel_potrf_runner, potrf_max_block_size
     from falkon.utils.tensor_helpers import create_fortran
 
-cuda_only = pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+cuda_only = pytest.mark.skipif(not decide_cuda() or cudart is None, reason="Needs a GPU and the cuda-python package.")
 TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
 
 
 def _num_gpus_param(n):
     return pytest.param(n, marks=pytest.mark.skipif(torch.cuda.device_count() < n, reason=f"Needs {n} GPUs."))
-
-
-def _require_backend(backend):
-    if backend == "cuda-python":
-        try:
-            from cuda.bindings import runtime  # noqa: F401
-        except ImportError:
-            pytest.importorskip("cuda.cudart", reason="cuda-python is not installed")
 
 
 def pinned(A):
@@ -186,23 +186,13 @@ def pinned(A):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("num_gpus", [_num_gpus_param(1), _num_gpus_param(2)])
 @pytest.mark.parametrize("stream_mode", STREAM_MODES)
-@pytest.mark.parametrize("copy_backend", ["cuda-python", "falkon"])
-def test_cuda_matches_reference(dtype, num_gpus, stream_mode, copy_backend):
-    _require_backend(copy_backend)
+def test_cuda_matches_reference(dtype, num_gpus, stream_mode):
     n = 1500
     A, L_ref, junk = make_problem(n, dtype)
     A = pinned(A)
     block_sizes = calc_block_sizes(300, num_gpus, n, 1)
-    parallel_potrf(A, block_sizes, list(range(num_gpus)), stream_mode=stream_mode, copy_backend=copy_backend)
+    parallel_potrf(A, block_sizes, list(range(num_gpus)), stream_mode=stream_mode)
     assert_factorized(A, L_ref, junk, rtol=TOL[dtype])
-
-
-@cuda_only
-def test_cuda_torch_copy_backend():
-    A, L_ref, junk = make_problem(700)
-    A = pinned(A)
-    parallel_potrf(A, [200, 200, 300], [0], copy_backend="torch")
-    assert_factorized(A, L_ref, junk, rtol=TOL[torch.float64])
 
 
 @cuda_only
@@ -211,7 +201,7 @@ def test_cuda_not_positive_definite(num_gpus):
     A, _, _ = make_problem(600)
     A[437, 437] = -1e4
     with pytest.raises(RuntimeError, match="leading minor of order 438 is not positive definite"):
-        parallel_potrf(pinned(A), [150] * 4, list(range(num_gpus)), copy_backend="falkon")
+        parallel_potrf(pinned(A), [150] * 4, list(range(num_gpus)))
 
 
 @cuda_only
@@ -233,7 +223,7 @@ def test_cuda_matches_cpp_kernel(num_gpus):
         block_ids=list(range(len(block_sizes))),
         A=A_cpp,
     )
-    A_torch = parallel_potrf(pinned(A), block_sizes, list(range(num_gpus)), copy_backend="falkon")
+    A_torch = parallel_potrf(pinned(A), block_sizes, list(range(num_gpus)))
     torch.testing.assert_close(A_torch.tril(), A_cpp.tril(), rtol=1e-10, atol=1e-10)
 
 
@@ -251,7 +241,7 @@ def test_runner_respects_memory_budget(num_gpus, stream_mode):
     for d in range(num_gpus):
         torch.cuda.reset_peak_memory_stats(d)
         start[d] = torch.cuda.memory_allocated(d)
-    parallel_potrf_runner(A, FalkonOptions(), gpu_info, work_slots=2, stream_mode=stream_mode, copy_backend="falkon")
+    parallel_potrf_runner(A, FalkonOptions(), gpu_info, work_slots=2, stream_mode=stream_mode)
     for d in range(num_gpus):
         used = torch.cuda.max_memory_allocated(d) - start[d]
         assert used <= budget, f"GPU {d} used {used / 2**20:.1f}MB, budget {budget / 2**20:.1f}MB"

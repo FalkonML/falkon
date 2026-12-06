@@ -1,30 +1,37 @@
 """Performance tuning for the PyTorch multi-GPU Cholesky (``falkon.ooc_ops.parallel_potrf``).
 
-Sweeps the knobs of the PyTorch implementation and compares it with the C++ kernel (``falkon::parallel_potrf``) on
-the same matrices: once with the block sizes ``gpu_cholesky`` chooses today, and once with each block size of the
-sweep. Every configuration is checked after its last repetition: the residual ``|L L^T v - A v| / |A v|`` on
-random probes, and the strict upper triangle must be unchanged.
+Sweep mode (default) runs every combination of the knobs and compares the PyTorch implementation with the C++
+kernel (``falkon::parallel_potrf``) on the same matrices: once with the block sizes ``gpu_cholesky`` chooses today,
+and once with each block size of the sweep. Every configuration is checked after its last repetition: the residual
+``|L L^T v - A v| / |A v|`` on random probes, and the strict upper triangle must be unchanged.
+
+Profile mode (``--profile DIR``) runs a single configuration (one value per knob) and writes, for the PyTorch
+implementation and the C++ kernel:
+  - ``*_trace.json``: profiler trace with every kernel, copy and allocation, each GPU operation labelled with the
+    tile it works on. Open it in https://ui.perfetto.dev.
+  - ``*_memory.pickle``: CUDA memory snapshot (allocations over time, with Python stacks). Open it in
+    https://pytorch.org/memory_viz.
+and prints peak memory per GPU against the budget, how busy each GPU's compute and copy engines were, and the most
+expensive operations.
 
 Knobs
 -----
 --blocks-per-gpu  minimum number of blocks per GPU: more blocks give more parallelism but smaller tiles
 --work-slots      GPU buffers used to stream trailing-update tiles
 --streams         single | copy | full  (see ``parallel_potrf._stream_roles``)
---copy            cuda-python | falkon | torch  (how tiles are copied between host and GPU)
 --max-gpu-mem-gb  cap on the memory used per GPU, to force smaller tiles and more host-GPU traffic
 
 Example
 -------
     # broad sweep at a moderate size, on every GPU count
-    python falkon/benchmarks/timing_benchmarks/parallel_potrf_tuning.py --n 40000 --gpus 1 2 4 --out sweep.json
-    # confirm at the target size, with a profiler trace of the best configurations
-    python falkon/benchmarks/timing_benchmarks/parallel_potrf_tuning.py --n 100000 --dtype float32 \\
-        --blocks-per-gpu 2 4 --streams full --trace traces/ --out confirm.json
-
-Traces open in https://ui.perfetto.dev and show how copies and computations overlap on each stream.
+    python falkon/tests/parallel_potrf_tuning.py --n 40000 --gpus 1 2 4 --out sweep.json
+    # profile one configuration (the sweep summary prints the options of the best one)
+    python falkon/tests/parallel_potrf_tuning.py --profile prof/ --n 40000 --dtype float32 --gpus 2 \\
+        --blocks-per-gpu 4 --work-slots 2 --streams full
 """
 
 import argparse
+import collections
 import functools
 import itertools
 import json
@@ -227,30 +234,134 @@ def run_problem(args, n, dtype_name, gpu_counts, results):
             print_row(results[-1])
             with open(args.out, "w") as fh:
                 json.dump(results, fh, indent=1)
-        if args.trace:
-            write_traces(args, results, configs, A, n, dtype_name, G)
 
 
-def write_traces(args, results, configs, A, n, dtype_name, G):
-    """Profile the best PyTorch configuration and the C++ default once, for a side-by-side look at the streams."""
+# ---------------------------------------------------------------------------------------------------------------
+# Profile mode
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _union_length(intervals):
+    total, cur_start, cur_end = 0.0, None, None
+    for s, e in sorted(intervals):
+        if cur_end is None or s > cur_end:
+            if cur_end is not None:
+                total += cur_end - cur_start
+            cur_start, cur_end = s, e
+        else:
+            cur_end = max(cur_end, e)
+    return total + (cur_end - cur_start if cur_end is not None else 0.0)
+
+
+def print_trace_summary(trace_path: str) -> None:
+    """Per GPU: share of time its compute and copy engines were busy, and copy volume and bandwidth.
+
+    Percentages are over the span from the first to the last GPU operation on any GPU, so time a GPU spends
+    waiting for the others counts as idle.
+    """
+    with open(trace_path) as fh:
+        events = json.load(fh)["traceEvents"]
+    gpu_events = [e for e in events if e.get("ph") == "X" and e.get("cat") in ("kernel", "gpu_memcpy", "gpu_memset")]
+    if not gpu_events:
+        print("No GPU activity found in the trace.")
+        return
+    t0 = min(e["ts"] for e in gpu_events)
+    span = max(e["ts"] + e["dur"] for e in gpu_events) - t0
+    busy = collections.defaultdict(lambda: collections.defaultdict(list))
+    nbytes = collections.defaultdict(float)
+    for e in gpu_events:
+        device = e.get("args", {}).get("device", e.get("pid"))
+        kind = "compute"
+        if e["cat"] == "gpu_memcpy":
+            kind = "h2d" if "HtoD" in e["name"] else "d2h" if "DtoH" in e["name"] else "other copies"
+            nbytes[device, kind] += e.get("args", {}).get("bytes", 0)
+        busy[device][kind].append((e["ts"], e["ts"] + e["dur"]))
+    print(f"GPU activity over {span / 1e6:.2f}s (first to last GPU operation, all GPUs):")
+    for device in sorted(busy, key=str):
+        parts = []
+        for kind in ("compute", "h2d", "d2h"):
+            t = _union_length(busy[device][kind])
+            part = f"{kind} {100 * t / span:5.1f}%"
+            if kind != "compute" and t > 0:
+                gb = nbytes[device, kind] / 2**30
+                part += f" ({gb:6.1f}GB, {gb / (t / 1e6):5.1f}GB/s)"
+            parts.append(part)
+        idle = span - _union_length([iv for ivs in busy[device].values() for iv in ivs])
+        parts.append(f"nothing running {100 * idle / span:5.1f}%")
+        print(f"  GPU {device}: " + " | ".join(parts))
+
+
+def profile_run(args, G):
+    """One configuration: a warm-up, a timed run, then a run under the profiler and the CUDA memory recorder."""
     from torch.profiler import ProfilerActivity, profile
 
-    os.makedirs(args.trace, exist_ok=True)
-    rows = [r for r in results if (r["n"], r["dtype"], r["gpus"]) == (n, dtype_name, G) and "error" not in r]
-    best_torch = min((r for r in rows if r["impl"] == "torch"), key=lambda r: r["best"], default=None)
-    wanted = {"cpp (gpu_cholesky default blocks)": "cpp"}
-    if best_torch is not None:
-        wanted[best_torch["label"]] = "torch"
-    for label, fn, _, _ in configs:
-        if label not in wanted:
-            continue
+    n, dtype_name = args.n[0], args.dtype[0]
+    bpg, ws, mode = args.blocks_per_gpu[0], args.work_slots[0], args.streams[0]
+    dtype = DTYPES[dtype_name]
+    devices = list(range(G))
+    os.makedirs(args.profile, exist_ok=True)
+
+    print(f"Allocating {n * n * dtype.itemsize / 2**30:.1f}GB of pinned memory")
+    A = create_fortran((n, n), dtype=dtype, device="cpu", pin_memory=True)
+    fill(A, args.seed)
+    V = torch.randn(n, args.probes, dtype=torch.float64, generator=torch.Generator().manual_seed(1))
+    AV = sym_matvec(A, V, args.chunk)
+    upper0 = upper_checksum(A, args.chunk)
+    budget = usable_elements(G, dtype, args.max_gpu_mem_gb * 2**30)
+    bs = calc_block_sizes(potrf_max_block_size(n, budget, ws), G, n, bpg * G)
+    print(
+        f"n={n} {dtype_name} gpus={G} blocks={len(bs)} (size {max(bs)}) work_slots={ws} streams={mode}; "
+        f"memory budget {budget * dtype.itemsize / 2**30:.2f}GB per GPU"
+    )
+    runs = {
+        "torch": functools.partial(parallel_potrf, block_sizes=bs, devices=devices, work_slots=ws, stream_mode=mode)
+    }
+    if not args.no_cpp:
+        runs["cpp"] = functools.partial(run_cpp, block_sizes=bs, devices=devices)
+
+    def reset_matrix():
         fill(A, args.seed)
-        torch.cuda.synchronize()
-        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-            fn(A)
-        path = os.path.join(args.trace, f"potrf_{wanted[label]}_n{n}_{dtype_name}_{G}gpu.json")
-        prof.export_chrome_trace(path)
-        print(f"Trace of [{label}] written to {path}")
+        for d in devices:
+            torch.cuda.synchronize(d)
+
+    def timed(fn):
+        t_start = time.perf_counter()
+        fn(A)
+        return time.perf_counter() - t_start
+
+    for name, fn in runs.items():
+        reset_matrix()
+        timed(fn)  # warm-up: CUDA contexts, cuBLAS/cuSOLVER handles, allocator pools
+        reset_matrix()
+        elapsed = timed(fn)
+        reset_matrix()  # outside the profiler, so the trace holds only the factorization
+        for d in devices:
+            torch.cuda.reset_peak_memory_stats(d)
+        stem = os.path.join(args.profile, f"{name}_n{n}_{dtype_name}_{G}gpu")
+        torch.cuda.memory._record_memory_history(max_entries=1_000_000, stacks="python")
+        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], profile_memory=True) as prof:
+            elapsed_prof = timed(fn)
+        torch.cuda.memory._dump_snapshot(f"{stem}_memory.pickle")
+        torch.cuda.memory._record_memory_history(enabled=None)
+        prof.export_chrome_trace(f"{stem}_trace.json")
+        resid, upper_ok = check_factor(A, V, AV, upper0, args.chunk)
+
+        print(f"\n=== {name} ===")
+        print(
+            f"{elapsed:.2f}s ({n**3 / 3 / elapsed / 1e12:.2f} TFLOP/s), {elapsed_prof:.2f}s under the profiler; "
+            f"residual {resid:.1e}, upper triangle {'unchanged' if upper_ok else 'MODIFIED'}"
+        )
+        for d in devices:
+            print(
+                f"GPU {d}: peak allocated {torch.cuda.max_memory_allocated(d) / 2**30:.2f}GB, "
+                f"peak reserved {torch.cuda.max_memory_reserved(d) / 2**30:.2f}GB "
+                f"(budget {budget * dtype.itemsize / 2**30:.2f}GB)"
+            )
+        print_trace_summary(f"{stem}_trace.json")
+        print(prof.key_averages().table(sort_by="self_device_time_total", row_limit=15))
+        print(f"Trace: {stem}_trace.json (https://ui.perfetto.dev)")
+        print(f"Memory snapshot: {stem}_memory.pickle (https://pytorch.org/memory_viz)")
+        torch.cuda.empty_cache()
 
 
 def print_summary(results):
@@ -270,34 +381,61 @@ def print_summary(results):
         if cpp_best is not None:
             line += f" | cpp best {cpp_best['best']:.2f}s [{cpp_best['label']}] ({cpp_best['best'] / bt['best']:.2f}x)"
         print(line)
+        print(
+            f"    profile it with: --profile DIR --n {key[0]} --dtype {key[1]} --gpus {key[2]} "
+            f"--blocks-per-gpu {bt['blocks_per_gpu']} --work-slots {bt['work_slots']} --streams {bt['stream_mode']}"
+        )
+
+
+SWEEP_DEFAULTS = dict(
+    dtype=["float32", "float64"], blocks_per_gpu=[1, 2, 4, 8], work_slots=[2], streams=list(STREAM_MODES)
+)
+PROFILE_DEFAULTS = dict(dtype=["float32"], blocks_per_gpu=[4], work_slots=[2], streams=["full"])
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--n", type=int, nargs="+", default=[40_000], help="matrix sizes")
-    p.add_argument("--dtype", nargs="+", default=["float32", "float64"], choices=list(DTYPES))
+    p.add_argument("--dtype", nargs="+", choices=list(DTYPES), help=f"default: {SWEEP_DEFAULTS['dtype']}")
     p.add_argument("--gpus", type=int, nargs="+", default=None, help="GPU counts to test (default: all GPUs)")
-    p.add_argument("--blocks-per-gpu", type=int, nargs="+", default=[1, 2, 4, 8])
-    p.add_argument("--work-slots", type=int, nargs="+", default=[2])
-    p.add_argument("--streams", nargs="+", default=list(STREAM_MODES), choices=STREAM_MODES)
+    p.add_argument("--blocks-per-gpu", type=int, nargs="+", help=f"default: {SWEEP_DEFAULTS['blocks_per_gpu']}")
+    p.add_argument("--work-slots", type=int, nargs="+", help=f"default: {SWEEP_DEFAULTS['work_slots']}")
+    p.add_argument("--streams", nargs="+", choices=STREAM_MODES, help=f"default: {SWEEP_DEFAULTS['streams']}")
     p.add_argument("--reps", type=int, default=3)
     p.add_argument("--max-gpu-mem-gb", type=float, default=math.inf)
     p.add_argument("--no-cpp", action="store_true", help="skip the C++ kernel")
     p.add_argument("--probes", type=int, default=4, help="random vectors for the residual check")
     p.add_argument("--chunk", type=int, default=1024, help="column chunk for the CPU-side checks")
-    p.add_argument("--trace", default=None, help="directory for profiler traces of the best configurations")
+    p.add_argument(
+        "--profile",
+        metavar="DIR",
+        default=None,
+        help=f"profile a single configuration and write traces to DIR (defaults: {PROFILE_DEFAULTS})",
+    )
     p.add_argument("--out", default="parallel_potrf_tuning.json")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
     torch.cuda.init()
-    gpu_counts = args.gpus or [torch.cuda.device_count()]
-    if max(gpu_counts) > torch.cuda.device_count():
-        p.error(f"Asked for {max(gpu_counts)} GPUs, found {torch.cuda.device_count()}.")
+    args.gpus = args.gpus or [torch.cuda.device_count()]
+    if max(args.gpus) > torch.cuda.device_count():
+        p.error(f"Asked for {max(args.gpus)} GPUs, found {torch.cuda.device_count()}.")
+    for key, value in (PROFILE_DEFAULTS if args.profile else SWEEP_DEFAULTS).items():
+        if getattr(args, key) is None:
+            setattr(args, key, value)
+
+    if args.profile:
+        multi = [
+            k for k in ("n", "dtype", "gpus", "blocks_per_gpu", "work_slots", "streams") if len(getattr(args, k)) > 1
+        ]
+        if multi:
+            p.error(f"--profile runs a single configuration: give one value for {', '.join(multi)}.")
+        profile_run(args, args.gpus[0])
+        return
 
     results = []
     for n, dtype_name in itertools.product(args.n, args.dtype):
-        run_problem(args, n, dtype_name, gpu_counts, results)
+        run_problem(args, n, dtype_name, args.gpus, results)
     print_summary(results)
     print(f"\nResults written to {args.out}")
 
