@@ -431,13 +431,12 @@ def main():
         if multi:
             p.error(f"--profile runs a single configuration: give one value for {', '.join(multi)}.")
         profile_run(args, args.gpus[0])
-        return
-
-    results = []
-    for n, dtype_name in itertools.product(args.n, args.dtype):
-        run_problem(args, n, dtype_name, args.gpus, results)
-    print_summary(results)
-    print(f"\nResults written to {args.out}")
+    else:
+        results = []
+        for n, dtype_name in itertools.product(args.n, args.dtype):
+            run_problem(args, n, dtype_name, args.gpus, results)
+        print_summary(results)
+        print(f"\nResults written to {args.out}")
 
 
 if __name__ == "__main__":

@@ -126,7 +126,7 @@ class _CudaRuntime:
         with torch.cuda.device(self.devices[d]), torch.cuda.stream(stream):
             fn()
 
-    def record(self, d: int, stream) -> torch.cuda.Event:
+    def record(self, stream) -> torch.cuda.Event:
         ev = torch.cuda.Event()
         ev.record(stream)
         return ev
@@ -175,23 +175,23 @@ def _update_tile(t: torch.Tensor, Lb: torch.Tensor, Ly: torch.Tensor, scratch: t
 # ---------------------------------------------------------------------------------------------------------------
 
 
-class _Device:
+class PotrfGPUState:
     """Per-GPU state of the schedule."""
 
-    def __init__(self, rt: _CudaRuntime, d: int, k: int, tile_numel: int, work_slots: int, dtype: torch.dtype):
-        self.d = d
-        self.streams = rt.streams(d)
+    def __init__(self, rt: _CudaRuntime, dev: int, k: int, tile_numel: int, work_slots: int, dtype: torch.dtype):
+        self.dev = dev
+        self.streams = rt.streams(dev)
         # Two buffers of k tiles: column j of the factorization lives in buffer j % 2, tile (y, j) in slot y.
         self.cols = [
-            rt.alloc(d, k * tile_numel, dtype),
-            rt.alloc(d, k * tile_numel, dtype),
+            rt.alloc(dev, k * tile_numel, dtype),
+            rt.alloc(dev, k * tile_numel, dtype),
         ]
         # Ring of buffers for the trailing-update tiles that are not kept on the GPU.
-        self.work = rt.alloc(d, work_slots * tile_numel, dtype)
+        self.work = rt.alloc(dev, work_slots * tile_numel, dtype)
         self.work_free: List[Any] = [None] * work_slots  # event after which a work slot may be overwritten
         self.next_slot = 0
         # One scratch tile per compute role (the roles may run concurrently).
-        self.scratch = {role: rt.alloc(d, tile_numel, dtype) for role in ("crit", "bulk")}
+        self.scratch = {role: rt.alloc(dev, tile_numel, dtype) for role in ("crit", "bulk")}
         self.ready: dict[tuple[int, int], Any] = {}  # (y, j) -> event after which tile (y, j) is valid on the GPU
         self.col_free: dict[int, list] = {}  # j -> events after which column j's buffer is no longer used
 
@@ -207,7 +207,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     tile_numel = max(block_sizes) ** 2
     owner = [b % G for b in range(tot_tiles)]
     rows = [[b for b in range(tot_tiles) if owner[b] == d] for d in range(G)]
-    devs = [_Device(rt, d, tot_tiles, tile_numel, work_slots, A.dtype) for d in range(G)]
+    devs = [PotrfGPUState(rt, d, tot_tiles, tile_numel, work_slots, A.dtype) for d in range(G)]
     infos: List = []
     # (b, j) -> event after the latest write of tile (b, j) to host memory
     host_ready: dict[tuple[int, int], torch.cuda.Event] = {}
@@ -215,39 +215,40 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     def host(b, j):
         return A[starts[b] : starts[b + 1], starts[j] : starts[j + 1]]
 
-    def as_tile(flat, slot, b, j):  # column-major tile (b, j) in slot `slot` of a flat buffer
+    def as_tile(flat: torch.Tensor, slot: int, b: int, j: int) -> torch.Tensor:  
+        """column-contiguous tile (b, j) in slot `slot` of a flat buffer"""
         r, c = block_sizes[b], block_sizes[j]
         return flat[slot * tile_numel : slot * tile_numel + r * c].view(c, r).mT
 
-    def col_tile(dev, y, j):
-        return as_tile(dev.cols[j % 2], y, y, j)
+    def col_tile(dev: PotrfGPUState, row: int, col: int):
+        return as_tile(dev.cols[col % 2], row, row, col)
 
-    def scratch(dev, role, b):
+    def scratch(dev: PotrfGPUState, role, b: int):
         return as_tile(dev.scratch[role], 0, b, b)
 
     def wait_all(dev, role, events):
         for ev in events:
             rt.wait(dev.d, dev.s(role), ev)
 
-    def load(dev: _Device, role: str, dst: torch.Tensor, b: int, j: int):
+    def load(dev: PotrfGPUState, role: str, dst: torch.Tensor, b: int, j: int) -> torch.cuda.Event:
         if (b, j) in host_ready:
-            rt.wait(dev.d, dev.s(role), host_ready[(b, j)])
+            rt.wait(dev.dev, dev.s(role), host_ready[(b, j)])
         with record_function(f"h2d {b},{j}"):
-            rt.copy(dev.d, dev.s(role), dst, host(b, j))
-        return rt.record(dev.d, dev.s(role))
+            rt.copy(dev.dev, dev.s(role), dst, host(b, j))
+        return rt.record(dev.s(role))
 
-    def store(dev, role, src, src_ready, b, j):
+    def store(dev, role, src, src_ready, b, j) -> torch.cuda.Event:
         rt.wait(dev.d, dev.s(role), src_ready)
         with record_function(f"d2h {b},{j}"):
             rt.copy(dev.d, dev.s(role), host(b, j), src)
-        host_ready[(b, j)] = ev = rt.record(dev.d, dev.s(role))
+        host_ready[(b, j)] = ev = rt.record(dev.s(role))
         return ev
 
-    def compute(dev, role, name, fn, *deps):
+    def compute(dev, role, name, fn, *deps) -> torch.cuda.Event:
         wait_all(dev, role, deps)
         with record_function(name):
             rt.launch(dev.d, dev.s(role), fn)
-        return rt.record(dev.d, dev.s(role))
+        return rt.record(dev.s(role))
 
     def potrf(dev, i):
         t = col_tile(dev, i, i)
@@ -270,7 +271,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
 
     # Column 0 is loaded by the owners of its tiles
     for dev in devs:
-        for b in rows[dev.d]:
+        for b in rows[dev.dev]:
             dev.ready[(b, 0)] = load(dev, "h2d_crit", col_tile(dev, b, 0), b, 0)
     # the first diagonal tile is factorized right away.
     potrf(devs[owner[0]], 0)
@@ -278,7 +279,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     for i in range(tot_tiles - 1):
         # 1. TRSM on column i, by the owners of rows b > i. Results go to host right away: other GPUs need them.
         for dev in devs:
-            mine = [b for b in rows[dev.d] if b > i]
+            mine = [b for b in rows[dev.dev] if b > i]
             if not mine:
                 continue
             if (i, i) not in dev.ready:  # the diagonal tile was factorized on another GPU
@@ -290,14 +291,14 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
                 store(dev, "d2h_crit", t, ev, b, i)
 
         for dev in devs:
-            mine = [b for b in rows[dev.d] if b > i]
+            mine = [b for b in rows[dev.dev] if b > i]
             if not mine:
                 continue
             # 2. Fetch the tiles of column i owned by other GPUs. Tile (i + 1, i) is on the critical path.
             #    Column i's buffer last held column i - 2. h2d_crit waited for it at step i - 1 (look-ahead).
             wait_all(dev, "h2d_bulk", dev.col_free.get(i - 2, ()))
             for y in range(i + 1, max(mine) + 1):
-                if owner[y] != dev.d:
+                if owner[y] != dev.dev:
                     role = "h2d_crit" if y == i + 1 else "h2d_bulk"
                     dev.ready[(y, i)] = load(dev, role, col_tile(dev, y, i), y, i)
             # 3. Look-ahead: update this GPU's tiles of column i + 1 and keep them on the GPU for the next TRSM.
@@ -314,13 +315,13 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
                     slot = dev.next_slot
                     dev.next_slot = (slot + 1) % work_slots
                     if dev.work_free[slot] is not None:
-                        rt.wait(dev.d, dev.s("h2d_bulk"), dev.work_free[slot])
+                        rt.wait(dev.dev, dev.s("h2d_bulk"), dev.work_free[slot])
                     t = as_tile(dev.work, slot, b, y)
                     ld = load(dev, "h2d_bulk", t, b, y)
                     ev = update(dev, "bulk", t, ld, b, y, i)
                     dev.work_free[slot] = store(dev, "d2h_bulk", t, ev, b, y)
             # Column i's buffer is free once this step's computations and column stores are done.
-            dev.col_free[i] = [rt.record(dev.d, dev.s(role)) for role in ("crit", "bulk", "d2h_crit")]
+            dev.col_free[i] = [rt.record(dev.dev, dev.s(role)) for role in ("crit", "bulk", "d2h_crit")]
             dev.col_free.pop(i - 2, None)
             dev.ready = {key: ev for key, ev in dev.ready.items() if key[1] > i}
 
