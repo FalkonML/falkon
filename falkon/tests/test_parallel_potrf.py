@@ -48,7 +48,7 @@ class SimRuntime:
     def launch(self, d, stream, fn):
         stream.queue.append(("run", fn))
 
-    def record(self, d, stream):
+    def record(self, stream):
         ev = _SimEvent(stream)
         stream.queue.append(("record", ev))
         return ev
@@ -92,7 +92,7 @@ def make_problem(n, dtype=torch.float64, seed=0):
     S = X @ X.T + n * torch.eye(n, dtype=torch.float64)
     junk = torch.randn(n, n, generator=g, dtype=torch.float64).triu(1)
     A = (S.tril() + junk).to(dtype).T.contiguous().T
-    return A, torch.linalg.cholesky(S), junk.to(dtype)
+    return A, torch.linalg.cholesky(S).to(dtype), junk.to(dtype)
 
 
 def assert_factorized(A, L_ref, junk, rtol):
