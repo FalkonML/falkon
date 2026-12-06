@@ -37,7 +37,7 @@ import traceback
 import torch
 
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
-from falkon.ooc_ops.parallel_potrf import COPY_BACKENDS, STREAM_MODES, parallel_potrf, potrf_max_block_size
+from falkon.ooc_ops.parallel_potrf import STREAM_MODES, parallel_potrf, potrf_max_block_size
 from falkon.utils.tensor_helpers import create_fortran
 
 DTYPES = {"float32": torch.float32, "float64": torch.float64}
@@ -138,27 +138,12 @@ def usable_elements(num_gpus: int, dtype: torch.dtype, max_gpu_mem: float) -> fl
     return usable / dtype.itemsize
 
 
-def available_copy_backends(requested):
-    out = []
-    for backend in requested:
-        if backend == "cuda-python":
-            try:
-                from falkon.ooc_ops.parallel_potrf import _make_cuda_python_copy
-
-                _make_cuda_python_copy()
-            except ImportError as e:
-                print(f"Skipping copy backend 'cuda-python': {e}")
-                continue
-        out.append(backend)
-    return out
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # Sweep
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def make_configs(args, n, G, avail, copy_backends):
+def make_configs(args, n, G, avail):
     """(label, function of A, block sizes, knobs) for every configuration of one problem."""
     devices = list(range(G))
     configs = []
@@ -172,10 +157,10 @@ def make_configs(args, n, G, avail, copy_backends):
         if not args.no_cpp:
             fn = functools.partial(run_cpp, block_sizes=bs, devices=devices)
             configs.append((f"cpp blocks/gpu>={bpg}", fn, bs, dict(impl="cpp", blocks_per_gpu=bpg)))
-        for ws, mode, copy in itertools.product(args.work_slots, args.streams, copy_backends):
-            knobs = dict(work_slots=ws, stream_mode=mode, copy_backend=copy)
+        for ws, mode in itertools.product(args.work_slots, args.streams):
+            knobs = dict(work_slots=ws, stream_mode=mode)
             fn = functools.partial(parallel_potrf, block_sizes=bs, devices=devices, **knobs)
-            label = f"torch blocks/gpu>={bpg} slots={ws} {mode} {copy}"
+            label = f"torch blocks/gpu>={bpg} slots={ws} {mode}"
             configs.append((label, fn, bs, dict(impl="torch", blocks_per_gpu=bpg, **knobs)))
     return configs
 
@@ -222,7 +207,7 @@ def print_row(row):
     )
 
 
-def run_problem(args, n, dtype_name, gpu_counts, copy_backends, results):
+def run_problem(args, n, dtype_name, gpu_counts, results):
     """Every configuration for one matrix size and data type."""
     dtype = DTYPES[dtype_name]
     print(f"\n=== n={n} {dtype_name}: allocating {n * n * dtype.itemsize / 2**30:.1f}GB of pinned memory ===")
@@ -235,7 +220,7 @@ def run_problem(args, n, dtype_name, gpu_counts, copy_backends, results):
     for G in gpu_counts:
         devices = list(range(G))
         avail = usable_elements(G, dtype, args.max_gpu_mem_gb * 2**30)
-        configs = make_configs(args, n, G, avail, copy_backends)
+        configs = make_configs(args, n, G, avail)
         for label, fn, bs, knobs in configs:
             row = dict(n=n, dtype=dtype_name, gpus=G, label=label, blocks=len(bs), block_size=max(bs), **knobs)
             results.append(measure(args, A, devices, checker, row, fn))
@@ -295,7 +280,6 @@ def main():
     p.add_argument("--blocks-per-gpu", type=int, nargs="+", default=[1, 2, 4, 8])
     p.add_argument("--work-slots", type=int, nargs="+", default=[2])
     p.add_argument("--streams", nargs="+", default=list(STREAM_MODES), choices=STREAM_MODES)
-    p.add_argument("--copy", nargs="+", default=["cuda-python", "falkon"], choices=COPY_BACKENDS)
     p.add_argument("--reps", type=int, default=3)
     p.add_argument("--max-gpu-mem-gb", type=float, default=math.inf)
     p.add_argument("--no-cpp", action="store_true", help="skip the C++ kernel")
@@ -310,11 +294,10 @@ def main():
     gpu_counts = args.gpus or [torch.cuda.device_count()]
     if max(gpu_counts) > torch.cuda.device_count():
         p.error(f"Asked for {max(gpu_counts)} GPUs, found {torch.cuda.device_count()}.")
-    copy_backends = available_copy_backends(args.copy)
 
     results = []
     for n, dtype_name in itertools.product(args.n, args.dtype):
-        run_problem(args, n, dtype_name, gpu_counts, copy_backends, results)
+        run_problem(args, n, dtype_name, gpu_counts, results)
     print_summary(results)
     print(f"\nResults written to {args.out}")
 

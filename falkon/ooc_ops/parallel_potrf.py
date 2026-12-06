@@ -39,7 +39,17 @@ import torch
 
 from falkon.options import CholeskyOptions
 from falkon.utils.helpers import sizeof_dtype
-
+try:
+    from cuda.bindings import runtime as cudart
+except ImportError:
+    try:
+        from cuda import cudart  # cuda-python < 12.6
+    except ImportError as e:
+        raise ImportError(
+            "copy_backend='cuda-python' needs the cuda-python package: `pip install cuda-python`, choosing the "
+            "major version that matches your CUDA driver (e.g. 'cuda-python>=12,<13' for CUDA 12)."
+        ) from e
+    
 from .ooc_utils import calc_block_sizes
 
 __all__ = ("parallel_potrf", "parallel_potrf_runner", "potrf_max_block_size", "STREAM_MODES", "COPY_BACKENDS")
@@ -77,62 +87,20 @@ def _pitch(t: torch.Tensor) -> int:
     return (t.stride(1) if t.shape[1] > 1 else t.shape[0]) * t.element_size()
 
 
-def _make_cuda_python_copy():
-    try:
-        from cuda.bindings import runtime as cudart
-    except ImportError:
-        try:
-            from cuda import cudart  # cuda-python < 12.6
-        except ImportError as e:
-            raise ImportError(
-                "copy_backend='cuda-python' needs the cuda-python package: `pip install cuda-python`, choosing the "
-                "major version that matches your CUDA driver (e.g. 'cuda-python>=12,<13' for CUDA 12)."
-            ) from e
-    kind = cudart.cudaMemcpyKind.cudaMemcpyDefault
-    success = cudart.cudaError_t.cudaSuccess
-
-    def copy(dst: torch.Tensor, src: torch.Tensor, stream: torch.cuda.Stream) -> None:
-        width = dst.shape[0] * dst.element_size()
-        (err,) = cudart.cudaMemcpy2DAsync(
-            dst.data_ptr(), _pitch(dst), src.data_ptr(), _pitch(src), width, dst.shape[1], kind, stream.cuda_stream
-        )
-        if err != success:
-            raise RuntimeError(f"cudaMemcpy2DAsync failed with {err}")
-
-    return copy
-
-
-def _make_falkon_copy():
-    from falkon.c_ext import cuda_2d_copy_async
-
-    def copy(dst: torch.Tensor, src: torch.Tensor, stream: torch.cuda.Stream) -> None:
-        with torch.cuda.stream(stream):  # the extension copies on the current stream
-            cuda_2d_copy_async(
-                dest_tensor=dst,
-                dest_pitch=_pitch(dst),
-                src_tensor=src,
-                src_pitch=_pitch(src),
-                width=dst.shape[0] * dst.element_size(),
-                height=dst.shape[1],
-            )
-
-    return copy
-
-
-def _make_torch_copy():
-    def copy(dst: torch.Tensor, src: torch.Tensor, stream: torch.cuda.Stream) -> None:
-        # Strided host tiles go through a pageable temporary: correct, but blocks the host thread.
-        with torch.cuda.stream(stream):
-            dst.copy_(src, non_blocking=True)
-
-    return copy
-
-
-def _get_copy_fn(backend: str):
-    makers = {"cuda-python": _make_cuda_python_copy, "falkon": _make_falkon_copy, "torch": _make_torch_copy}
-    if backend not in makers:
-        raise ValueError(f"Unknown copy backend {backend!r}. Valid backends: {COPY_BACKENDS}")
-    return makers[backend]()
+def async_copy(dst: torch.Tensor, src: torch.Tensor, stream: torch.cuda.Stream) -> None:
+    width = dst.shape[0] * dst.element_size()
+    (err,) = cudart.cudaMemcpy2DAsync(
+        dst.data_ptr(), 
+        _pitch(dst), 
+        src.data_ptr(), 
+        _pitch(src), 
+        width, 
+        dst.shape[1], 
+        cudart.cudaMemcpyKind.cudaMemcpyDefault, 
+        stream.cuda_stream,
+    )
+    if err != cudart.cudaError_t.cudaSuccess:
+        raise RuntimeError(f"cudaMemcpy2DAsync failed with {err}")
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -244,7 +212,7 @@ class _Device:
 
 
 @torch.no_grad()
-def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, work_slots: int) -> None:
+def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntime, work_slots: int) -> None:
     k = len(block_sizes)
     G = rt.num_devices
     starts = [0, *itertools.accumulate(block_sizes)]
@@ -386,7 +354,6 @@ def parallel_potrf(
     *,
     work_slots: int = 2,
     stream_mode: str = "full",
-    copy_backend: str = "cuda-python",
 ) -> torch.Tensor:
     """In-place Cholesky factorization of the lower triangle of a host matrix, on one or more GPUs.
 
@@ -409,8 +376,6 @@ def parallel_potrf(
         ahead of computation.
     stream_mode
         ``"single"``, ``"copy"`` or ``"full"``; see ``_stream_roles``.
-    copy_backend
-        ``"cuda-python"``, ``"falkon"`` (the C++ extension) or ``"torch"`` (blocking; for comparison only).
 
     Returns
     -------
@@ -435,7 +400,7 @@ def parallel_potrf(
     if not A.is_pinned():
         warnings.warn("A is not in pinned memory: host-device copies will not overlap with computation.")
 
-    rt = _CudaRuntime(devices, stream_mode, _get_copy_fn(copy_backend))
+    rt = _CudaRuntime(devices, stream_mode, async_copy)
     try:
         _potrf_schedule(A, block_sizes, rt, work_slots)
     except BaseException:
@@ -452,9 +417,10 @@ def parallel_potrf_runner(
     min_blocks: int = None,
     work_slots: int = 2,
     stream_mode: str = "full",
-    copy_backend: str = "cuda-python",
 ) -> torch.Tensor:
     """Drop-in replacement for ``ooc_potrf._parallel_potrf_runner``.
+
+    Lower Cholesky of a Fortran-ordered matrix A
 
     Chooses the block sizes from the free memory of the GPUs (``actual_free_mem`` of each entry of ``gpu_info``).
     ``min_blocks`` is the minimum number of blocks (default: ``opt.chol_par_blk_multiplier``); more blocks mean
@@ -476,5 +442,4 @@ def parallel_potrf_runner(
         [g.Id for g in gpu_info],
         work_slots=work_slots,
         stream_mode=stream_mode,
-        copy_backend=copy_backend,
     )
