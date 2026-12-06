@@ -226,9 +226,9 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     def scratch(dev: PotrfGPUState, role, b: int):
         return as_tile(dev.scratch[role], 0, b, b)
 
-    def wait_all(dev, role, events):
+    def wait_all(dev: PotrfGPUState, role, events):
         for ev in events:
-            rt.wait(dev.d, dev.s(role), ev)
+            rt.wait(dev.dev, dev.s(role), ev)
 
     def load(dev: PotrfGPUState, role: str, dst: torch.Tensor, b: int, j: int) -> torch.cuda.Event:
         if (b, j) in host_ready:
@@ -237,26 +237,26 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
             rt.copy(dev.dev, dev.s(role), dst, host(b, j))
         return rt.record(dev.s(role))
 
-    def store(dev, role, src, src_ready, b, j) -> torch.cuda.Event:
-        rt.wait(dev.d, dev.s(role), src_ready)
+    def store(dev: PotrfGPUState, role, src, src_ready, b, j) -> torch.cuda.Event:
+        rt.wait(dev.dev, dev.s(role), src_ready)
         with record_function(f"d2h {b},{j}"):
-            rt.copy(dev.d, dev.s(role), host(b, j), src)
+            rt.copy(dev.dev, dev.s(role), host(b, j), src)
         host_ready[(b, j)] = ev = rt.record(dev.s(role))
         return ev
 
-    def compute(dev, role, name, fn, *deps) -> torch.cuda.Event:
+    def compute(dev: PotrfGPUState, role, name, fn, *deps) -> torch.cuda.Event:
         wait_all(dev, role, deps)
         with record_function(name):
-            rt.launch(dev.d, dev.s(role), fn)
+            rt.launch(dev.dev, dev.s(role), fn)
         return rt.record(dev.s(role))
 
-    def potrf(dev, i):
+    def potrf(dev: PotrfGPUState, i):
         t = col_tile(dev, i, i)
         fn = functools.partial(_potrf_tile, t, scratch(dev, "crit", i), i, infos)
         dev.ready[(i, i)] = ev = compute(dev, "crit", f"potrf {i}", fn, dev.ready[(i, i)])
         store(dev, "d2h_crit", t, ev, i, i)
 
-    def update(dev, role, t, t_ready, b, y, i):
+    def update(dev: PotrfGPUState, role, t, t_ready, b, y, i):
         """t -= L[b, i] @ L[y, i]^T"""
         fn = functools.partial(
             _update_tile,
@@ -321,7 +321,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
                     ev = update(dev, "bulk", t, ld, b, y, i)
                     dev.work_free[slot] = store(dev, "d2h_bulk", t, ev, b, y)
             # Column i's buffer is free once this step's computations and column stores are done.
-            dev.col_free[i] = [rt.record(dev.dev, dev.s(role)) for role in ("crit", "bulk", "d2h_crit")]
+            dev.col_free[i] = [rt.record(dev.s(role)) for role in ("crit", "bulk", "d2h_crit")]
             dev.col_free.pop(i - 2, None)
             dev.ready = {key: ev for key, ev in dev.ready.items() if key[1] > i}
 
@@ -421,7 +421,7 @@ def parallel_potrf_runner(
     opt: CholeskyOptions,
     gpu_info,
     *,
-    min_blocks: int = None,
+    min_blocks: int | None = None,
     work_slots: int = 2,
     stream_mode: str = "full",
 ) -> torch.Tensor:
