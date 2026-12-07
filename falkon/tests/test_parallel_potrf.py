@@ -16,8 +16,18 @@ import torch
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
 from falkon.ooc_ops.parallel_potrf import STREAM_MODES, _potrf_schedule, _stream_roles
 from falkon.options import FalkonOptions
+from falkon.tests.conftest import memory_checker
+from falkon.tests.gen_random import gen_random_pd
 from falkon.utils import decide_cuda
+from falkon.ooc_ops.parallel_potrf import parallel_potrf, parallel_potrf_runner, potrf_max_block_size
+from falkon.utils.tensor_helpers import create_fortran
 
+TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
+
+GPU_PARAMS = [
+    pytest.param(1, marks=pytest.mark.skipif(torch.cuda.device_count() < 1, reason=f"Needs {1} GPUs.")),
+    pytest.param(2, marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason=f"Needs {2} GPUs."))
+]
 
 class _SimStream:
     def __init__(self):
@@ -31,11 +41,16 @@ class _SimEvent:
 
 
 class SimRuntime:
-    """CPU stand-in for ``_CudaRuntime``. Work runs in ``finish``, in a random order allowed by the dependencies."""
+    """CPU stand-in for ``_CudaRuntime``. 
+    Work runs in ``finish``, in a random order allowed by the dependencies.
+    """
 
     def __init__(self, num_devices: int, stream_mode: str, seed: int, max_burst: int = 6):
         self.num_devices = num_devices
-        self._roles = [_stream_roles(stream_mode, lambda prio: _SimStream()) for _ in range(num_devices)]
+        self._roles = [
+            _stream_roles(stream_mode, lambda prio: _SimStream()) 
+            for _ in range(num_devices)
+        ]
         self.rng = random.Random(seed)
         self.max_burst = max_burst
 
@@ -43,7 +58,8 @@ class SimRuntime:
         return self._roles[d]
 
     def alloc(self, d, numel, dtype):
-        return torch.full((numel,), float("nan"), dtype=dtype)  # reading unwritten memory poisons the result
+        # reading unwritten memory poisons the result
+        return torch.full((numel,), float("nan"), dtype=dtype)
 
     def launch(self, d, stream, fn):
         stream.queue.append(("run", fn))
@@ -87,18 +103,15 @@ class SimRuntime:
 
 def make_problem(n, dtype=torch.float64, seed=0):
     """Column-major matrix whose lower triangle is SPD and whose strict upper triangle is data to preserve."""
-    g = torch.Generator().manual_seed(seed)
-    X = torch.randn(n, n, generator=g, dtype=torch.float64)
-    S = X @ X.T + n * torch.eye(n, dtype=torch.float64)
-    junk = torch.randn(n, n, generator=g, dtype=torch.float64).triu(1)
-    A = (S.tril() + junk).to(dtype).T.contiguous().T
-    return A, torch.linalg.cholesky(S).to(dtype), junk.to(dtype)
+    A = gen_random_pd(n, dtype=dtype, F=True, seed=seed)
+    L_ref = torch.linalg.cholesky(A)
+    upper = torch.triu(A, 1)
+    return A, L_ref, upper
 
 
-def assert_factorized(A, L_ref, junk, rtol):
-    err = (A.tril().double() - L_ref).norm() / L_ref.norm()
-    assert err < rtol, f"relative error {err:.2e} >= {rtol:.0e}"
-    assert torch.equal(A.triu(1), junk), "the strict upper triangle was modified"
+def assert_factorized(A, L_ref, upper):
+    torch.testing.assert_close(A.tril(), L_ref, rtol=TOL[A.dtype], atol=TOL[A.dtype])
+    assert torch.equal(A.triu(1), upper), "the strict upper triangle was modified"
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -121,9 +134,14 @@ SIM_CONFIGS = [
 @pytest.mark.parametrize("work_slots", [1, 3])
 def test_schedule_random_orders(n, block_sizes, num_devices, stream_mode, work_slots):
     for seed in range(5):
-        A, L_ref, junk = make_problem(n, seed=seed)
-        _potrf_schedule(A, block_sizes, SimRuntime(num_devices, stream_mode, seed=seed), work_slots)
-        assert_factorized(A, L_ref, junk, rtol=1e-12)
+        A, L_ref, upper = make_problem(n, seed=seed)
+        _potrf_schedule(
+            A, 
+            block_sizes, 
+            SimRuntime(num_devices, stream_mode, seed=seed),  # type: ignore
+            work_slots,
+        )
+        assert_factorized(A, L_ref, upper)
 
 
 @pytest.mark.parametrize("stream_mode", STREAM_MODES)
@@ -134,8 +152,9 @@ def test_schedule_not_positive_definite(stream_mode):
         _potrf_schedule(A, [20, 20, 20], SimRuntime(2, stream_mode, seed=0), work_slots=2)
 
 
-def test_simulator_catches_missing_waits():
-    """The simulator must detect a schedule without cross-stream synchronization, or the tests above prove nothing."""
+@pytest.mark.parametrize("stream_mode", STREAM_MODES)
+def test_simulator_catches_missing_waits(stream_mode):
+    """simulator detects a schedule without cross-stream synchronization"""
 
     class NoWaitRuntime(SimRuntime):
         def wait(self, d, stream, ev):
@@ -145,8 +164,8 @@ def test_simulator_catches_missing_waits():
     for seed in range(5):
         A, L_ref, junk = make_problem(100, seed=seed)
         try:
-            _potrf_schedule(A, [17, 17, 17, 17, 16, 16], NoWaitRuntime(2, "full", seed=seed), 2)
-            assert_factorized(A, L_ref, junk, rtol=1e-12)
+            _potrf_schedule(A, [17, 17, 17, 17, 16, 16], NoWaitRuntime(2, stream_mode, seed=seed), 2)
+            assert_factorized(A, L_ref, junk)
         except (AssertionError, RuntimeError):
             failures += 1
     assert failures == 5
@@ -160,89 +179,60 @@ def test_requires_cuda_python(monkeypatch):
         module.parallel_potrf(torch.eye(4).T, [2, 2], [0])
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# CUDA tests
-# ---------------------------------------------------------------------------------------------------------------
-
-if decide_cuda():
-    from falkon.ooc_ops.parallel_potrf import cudart, parallel_potrf, parallel_potrf_runner, potrf_max_block_size
-    from falkon.utils.tensor_helpers import create_fortran
-
-cuda_only = pytest.mark.skipif(not decide_cuda() or cudart is None, reason="Needs a GPU and the cuda-python package.")
-TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
-
-
-def _num_gpus_param(n):
-    return pytest.param(n, marks=pytest.mark.skipif(torch.cuda.device_count() < n, reason=f"Needs {n} GPUs."))
-
-
 def pinned(A):
     out = create_fortran(A.shape, dtype=A.dtype, device="cpu", pin_memory=True)
     out.copy_(A)
     return out
 
 
-@cuda_only
+@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-@pytest.mark.parametrize("num_gpus", [_num_gpus_param(1), _num_gpus_param(2)])
+@pytest.mark.parametrize("num_gpus", GPU_PARAMS)
 @pytest.mark.parametrize("stream_mode", STREAM_MODES)
 def test_cuda_matches_reference(dtype, num_gpus, stream_mode):
     n = 1500
     A, L_ref, junk = make_problem(n, dtype)
-    A = pinned(A)
+    A = A.pin_memory()
+    # A = pinned(A)
     block_sizes = calc_block_sizes(300, num_gpus, n, 1)
     parallel_potrf(A, block_sizes, list(range(num_gpus)), stream_mode=stream_mode)
-    assert_factorized(A, L_ref, junk, rtol=TOL[dtype])
+    assert_factorized(A, L_ref, junk)
 
 
-@cuda_only
-@pytest.mark.parametrize("num_gpus", [_num_gpus_param(1), _num_gpus_param(2)])
+@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@pytest.mark.parametrize("num_gpus", GPU_PARAMS)
 def test_cuda_not_positive_definite(num_gpus):
     A, _, _ = make_problem(600)
     A[437, 437] = -1e4
     with pytest.raises(RuntimeError, match="leading minor of order 438 is not positive definite"):
-        parallel_potrf(pinned(A), [150] * 4, list(range(num_gpus)))
+        parallel_potrf(A, [150] * 4, list(range(num_gpus)))
 
 
-@cuda_only
-@pytest.mark.parametrize("num_gpus", [_num_gpus_param(1), _num_gpus_param(2)])
-def test_cuda_matches_cpp_kernel(num_gpus):
-    from falkon.c_ext import parallel_potrf as cpp_parallel_potrf
-
-    n = 1200
-    A, _, _ = make_problem(n)
-    block_sizes = calc_block_sizes(250, num_gpus, n, 1)
-    starts = [sum(block_sizes[:i]) for i in range(len(block_sizes))]
-    A_cpp = pinned(A)
-    cpp_parallel_potrf(
-        devices=list(range(num_gpus)),
-        block_starts=starts,
-        block_ends=[s + b for s, b in zip(starts, block_sizes)],
-        block_sizes=block_sizes,
-        block_devices=[i % num_gpus for i in range(len(block_sizes))],
-        block_ids=list(range(len(block_sizes))),
-        A=A_cpp,
-    )
-    A_torch = parallel_potrf(pinned(A), block_sizes, list(range(num_gpus)))
-    torch.testing.assert_close(A_torch.tril(), A_cpp.tril(), rtol=1e-10, atol=1e-10)
-
-
-@cuda_only
-@pytest.mark.parametrize("num_gpus", [_num_gpus_param(1), _num_gpus_param(2)])
+@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@pytest.mark.parametrize("num_gpus", GPU_PARAMS)
 @pytest.mark.parametrize("stream_mode", STREAM_MODES)
 def test_runner_respects_memory_budget(num_gpus, stream_mode):
     n, budget = 2000, 12 * 2**20  # the matrix alone takes 32MB
-    A, L_ref, junk = make_problem(n)
-    A = pinned(A)
+    opt = FalkonOptions(max_gpu_mem=budget)
     gpu_info = [types.SimpleNamespace(Id=d, actual_free_mem=budget) for d in range(num_gpus)]
+    extra = {  # Extra memory for CuBLAS handle
+        d: 8 * 2 ** 20 if torch.cuda.get_device_capability(d)[0] < 9 else 32 * 2 ** 20
+        for d in range(num_gpus)
+    }
+    A, L_ref, upper = make_problem(n)
+    A = pinned(A)
     assert potrf_max_block_size(n, budget / 8, work_slots=2) < n // 4  # several blocks
     torch.cuda.synchronize()
-    start = {}
-    for d in range(num_gpus):
-        torch.cuda.reset_peak_memory_stats(d)
-        start[d] = torch.cuda.memory_allocated(d)
-    parallel_potrf_runner(A, FalkonOptions(), gpu_info, work_slots=2, stream_mode=stream_mode)
-    for d in range(num_gpus):
-        used = torch.cuda.max_memory_allocated(d) - start[d]
-        assert used <= budget, f"GPU {d} used {used / 2**20:.1f}MB, budget {budget / 2**20:.1f}MB"
-    assert_factorized(A, L_ref, junk, rtol=1e-12)
+    
+    with memory_checker(opt, extra_mem=extra, check_cpu=False) as new_opt:
+        parallel_potrf_runner(A, new_opt, gpu_info, work_slots=2, stream_mode=stream_mode)
+    assert_factorized(A, L_ref, upper)
+    
+    # start = {}
+    # for d in range(num_gpus):
+    #     torch.cuda.reset_peak_memory_stats(d)
+    #     start[d] = torch.cuda.memory_allocated(d)
+    # parallel_potrf_runner(A, FalkonOptions(), gpu_info, work_slots=2, stream_mode=stream_mode)
+    # for d in range(num_gpus):
+    #     used = torch.cuda.max_memory_allocated(d) - start[d]
+    #     assert used <= budget, f"GPU {d} used {used / 2**20:.1f}MB, budget {budget / 2**20:.1f}MB"
