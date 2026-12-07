@@ -25,8 +25,8 @@ from falkon.utils.tensor_helpers import create_fortran
 TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
 
 GPU_PARAMS = [
-    pytest.param(1, marks=pytest.mark.skipif(torch.cuda.device_count() < 1, reason=f"Needs {1} GPUs.")),
-    pytest.param(2, marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason=f"Needs {2} GPUs."))
+    pytest.param(1, marks=pytest.mark.skipif(torch.cuda.device_count() < 1, reason="Needs 1 GPUs.")),
+    pytest.param(2, marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Needs 2 GPUs."))
 ]
 
 class _SimStream:
@@ -179,12 +179,6 @@ def test_requires_cuda_python(monkeypatch):
         module.parallel_potrf(torch.eye(4).T, [2, 2], [0])
 
 
-def pinned(A):
-    out = create_fortran(A.shape, dtype=A.dtype, device="cpu", pin_memory=True)
-    out.copy_(A)
-    return out
-
-
 @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("num_gpus", GPU_PARAMS)
@@ -193,7 +187,6 @@ def test_cuda_matches_reference(dtype, num_gpus, stream_mode):
     n = 1500
     A, L_ref, junk = make_problem(n, dtype)
     A = A.pin_memory()
-    # A = pinned(A)
     block_sizes = calc_block_sizes(300, num_gpus, n, 1)
     parallel_potrf(A, block_sizes, list(range(num_gpus)), stream_mode=stream_mode)
     assert_factorized(A, L_ref, junk)
@@ -212,18 +205,28 @@ def test_cuda_not_positive_definite(num_gpus):
 @pytest.mark.parametrize("num_gpus", GPU_PARAMS)
 @pytest.mark.parametrize("stream_mode", STREAM_MODES)
 def test_runner_respects_memory_budget(num_gpus, stream_mode):
-    n, budget = 2000, 12 * 2**20  # the matrix alone takes 32MB
+    n, budget = 2000, 8 * 2**20  # the matrix alone takes 32MB
     opt = FalkonOptions(max_gpu_mem=budget)
-    gpu_info = [types.SimpleNamespace(Id=d, actual_free_mem=budget) for d in range(num_gpus)]
-    extra = {  # Extra memory for CuBLAS handle
-        d: 8 * 2 ** 20 if torch.cuda.get_device_capability(d)[0] < 9 else 32 * 2 ** 20
-        for d in range(num_gpus)
-    }
-    A, L_ref, upper = make_problem(n)
-    A = pinned(A)
+    gpu_info = [types.SimpleNamespace(Id=d, actual_free_mem=budget * 0.9) for d in range(num_gpus)]
+    extra = {}
+    for d in range(torch.cuda.device_count()):
+        if d < num_gpus:
+            extra[d] = 8 * 2 ** 20 if torch.cuda.get_device_capability(d)[0] < 9 else 32 * 2 ** 20
+            if stream_mode == "full":
+                extra[d] *= 2
+        else:
+            extra[d] = 0
     assert potrf_max_block_size(n, budget / 8, work_slots=2) < n // 4  # several blocks
-    torch.cuda.synchronize()
-    
+    # Check 1: if extra is not large enough, mem test fails
+    A, L_ref, upper = make_problem(n)
+    A = A.pin_memory()
+    with pytest.raises(MemoryError):
+        extra_too_low = {k: max(0, v - 2 * 2 ** 20) for k, v in extra.items()}
+        with memory_checker(opt, extra_mem=extra_too_low, check_cpu=False) as new_opt:
+            parallel_potrf_runner(A, new_opt, gpu_info, work_slots=2, stream_mode=stream_mode)
+    # Check 2: if extra is correct, mem test passes
+    A, L_ref, upper = make_problem(n)
+    A = A.pin_memory()
     with memory_checker(opt, extra_mem=extra, check_cpu=False) as new_opt:
         parallel_potrf_runner(A, new_opt, gpu_info, work_slots=2, stream_mode=stream_mode)
     assert_factorized(A, L_ref, upper)
