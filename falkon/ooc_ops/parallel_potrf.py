@@ -51,6 +51,8 @@ except ImportError:
     try:
         from cuda import cudart  # cuda-python < 12.6
     except ImportError:
+        warnings.warn("No CUDART bindings were found. This will likely raise errors downstream. "
+                      "Please install the `cuda-bindings` package.")
         cudart = None  # parallel_potrf raises; the schedule can still be imported and tested on CPU
 
 __all__ = ("parallel_potrf", "parallel_potrf_runner", "potrf_max_block_size", "STREAM_MODES")

@@ -4,6 +4,7 @@ import torch
 
 from falkon.c_ext import copy_triang
 from falkon.sparse.sparse_tensor import SparseTensor
+from falkon.tests.conftest import numpy_to_torch_type, torch_to_numpy_type
 
 
 def gen_random_multi(*sizes, dtype, F=False, seed=0):
@@ -23,6 +24,8 @@ def gen_random(a, b, dtype, F=False, seed=0):
 
 
 def gen_random_pd(t, dtype, F=False, seed=0):
+    if isinstance(dtype, torch.dtype):
+        dtype = torch_to_numpy_type(dtype)
     A = torch.from_numpy(gen_random(t, t, dtype, F, seed))
     copy_triang(A, upper=True)
     A *= 1
