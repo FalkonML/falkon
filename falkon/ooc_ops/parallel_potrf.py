@@ -52,8 +52,10 @@ except ImportError:
     try:
         from cuda import cudart  # cuda-python < 12.6
     except ImportError:
-        warnings.warn("No CUDART bindings were found. This will likely raise errors downstream. "
-                      "Please install the `cuda-bindings` package.")
+        warnings.warn(
+            "No CUDART bindings were found. This will likely raise errors downstream. "
+            "Please install the `cuda-bindings` package."
+        )
         cudart = None  # parallel_potrf raises; the schedule can still be imported and tested on CPU
 
 __all__ = ("parallel_potrf", "parallel_potrf_runner", "potrf_max_block_size", "STREAM_MODES")
@@ -229,7 +231,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     def host(b, j):
         return A[starts[b] : starts[b + 1], starts[j] : starts[j + 1]]
 
-    def as_tile(flat: torch.Tensor, slot: int, b: int, j: int) -> torch.Tensor:  
+    def as_tile(flat: torch.Tensor, slot: int, b: int, j: int) -> torch.Tensor:
         """column-contiguous tile (b, j) in slot `slot` of a flat buffer"""
         r, c = block_sizes[b], block_sizes[j]
         return flat[slot * tile_numel : slot * tile_numel + r * c].view(c, r).mT
