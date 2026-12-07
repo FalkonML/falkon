@@ -16,9 +16,12 @@ import torch
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
 from falkon.ooc_ops.parallel_potrf import (
     STREAM_MODES,
+    PotrfHardware,
     _block_owners,
     _potrf_schedule,
     _stream_roles,
+    choose_block_sizes,
+    measure_potrf_hardware,
     parallel_potrf,
     parallel_potrf_runner,
     potrf_max_block_size,
@@ -181,6 +184,41 @@ def test_block_owners():
     assert _block_owners(2, 4) == [0, 1]
 
 
+A100 = {torch.float32: PotrfHardware(20.5e12, 14.8e9), torch.float64: PotrfHardware(19e12, 14.8e9)}
+
+
+@pytest.mark.parametrize(
+    "n,num_devices,dtype,num_blocks",
+    [
+        (25000, 4, torch.float32, 8),
+        (50000, 3, torch.float64, 9),
+        (50000, 4, torch.float32, 12),
+        (100000, 4, torch.float32, 16),
+    ],
+)
+def test_choose_block_sizes_a100(n, num_devices, dtype, num_blocks):
+    """block counts measured to be the fastest on A100s"""
+    block_sizes = choose_block_sizes(n, num_devices, dtype, n, A100[dtype])
+    assert len(block_sizes) == num_blocks
+    assert sum(block_sizes) == n
+
+
+def test_choose_block_sizes_limits():
+    block_sizes = choose_block_sizes(50000, 4, torch.float32, 2000, A100[torch.float32])
+    assert max(block_sizes) <= 2000
+    assert len(block_sizes) % 4 == 0
+    assert sum(block_sizes) == 50000
+    assert choose_block_sizes(3, 4, torch.float32, 3, A100[torch.float32]) == [1, 1, 1]
+    assert choose_block_sizes(1000, 1, torch.float64, 1000, A100[torch.float64]) == [1000]
+
+
+def test_choose_block_sizes_follows_hardware():
+    """slower copies, relative to computation, call for larger tiles"""
+    fast = choose_block_sizes(50000, 2, torch.float32, 50000, PotrfHardware(20e12, 50e9))
+    slow = choose_block_sizes(50000, 2, torch.float32, 50000, PotrfHardware(20e12, 5e9))
+    assert len(slow) < len(fast)
+
+
 def test_requires_cuda_python(monkeypatch):
     from falkon.ooc_ops import parallel_potrf as module
 
@@ -227,18 +265,19 @@ def test_runner_respects_memory_budget(num_gpus, stream_mode):
         else:
             extra[d] = 0
     assert potrf_max_block_size(n, budget / 8, work_slots=2) < n // 4  # several blocks
+    # min_blocks=1: the largest blocks that fit, which use all the memory budget
     # Check 1: if extra is not large enough, mem test fails
     A, L_ref, upper = make_problem(n)
     A = A.pin_memory()
     with pytest.raises(MemoryError):
         extra_too_low = {k: max(0, v - 2 * 2**20) for k, v in extra.items()}
         with memory_checker(opt, extra_mem=extra_too_low, check_cpu=False) as new_opt:
-            parallel_potrf_runner(A, new_opt, gpu_info, work_slots=2, stream_mode=stream_mode)
+            parallel_potrf_runner(A, new_opt, gpu_info, min_blocks=1, work_slots=2, stream_mode=stream_mode)
     # Check 2: if extra is correct, mem test passes
     A, L_ref, upper = make_problem(n)
     A = A.pin_memory()
     with memory_checker(opt, extra_mem=extra, check_cpu=False) as new_opt:
-        parallel_potrf_runner(A, new_opt, gpu_info, work_slots=2, stream_mode=stream_mode)
+        parallel_potrf_runner(A, new_opt, gpu_info, min_blocks=1, work_slots=2, stream_mode=stream_mode)
     assert_factorized(A, L_ref, upper)
 
     # start = {}
@@ -249,3 +288,22 @@ def test_runner_respects_memory_budget(num_gpus, stream_mode):
     # for d in range(num_gpus):
     #     used = torch.cuda.max_memory_allocated(d) - start[d]
     #     assert used <= budget, f"GPU {d} used {used / 2**20:.1f}MB, budget {budget / 2**20:.1f}MB"
+
+
+@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@pytest.mark.parametrize("num_gpus", GPU_PARAMS)
+def test_measure_potrf_hardware(num_gpus):
+    hw = measure_potrf_hardware(tuple(range(num_gpus)), torch.float32, 1024)
+    assert 1e11 < hw.gemm_flops < 1e16
+    assert 1e8 < hw.copy_bandwidth < 1e12
+
+
+@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@pytest.mark.parametrize("num_gpus", GPU_PARAMS)
+def test_runner_chooses_blocks(num_gpus):
+    """default path: block sizes from the measured hardware"""
+    A, L_ref, upper = make_problem(3000)
+    A = A.pin_memory()
+    gpu_info = [types.SimpleNamespace(Id=d, actual_free_mem=2**30) for d in range(num_gpus)]
+    parallel_potrf_runner(A, FalkonOptions(), gpu_info)
+    assert_factorized(A, L_ref, upper)

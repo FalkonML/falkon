@@ -16,7 +16,8 @@ expensive operations.
 
 Knobs
 -----
---blocks-per-gpu  minimum number of blocks per GPU: more blocks give more parallelism but smaller tiles
+--blocks-per-gpu  minimum number of blocks per GPU: more blocks give more parallelism but smaller tiles. ``auto``:
+                  the block sizes ``choose_block_sizes`` picks from the measured hardware (printed once per problem)
 --work-slots      GPU buffers used to stream trailing-update tiles
 --streams         single | copy | full  (see ``parallel_potrf._stream_roles``)
 --max-gpu-mem-gb  cap on the memory used per GPU, to force smaller tiles and more host-GPU traffic
@@ -32,6 +33,7 @@ Example
 
 import argparse
 import collections
+import dataclasses
 import functools
 import itertools
 import json
@@ -44,7 +46,13 @@ import traceback
 import torch
 
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
-from falkon.ooc_ops.parallel_potrf import STREAM_MODES, parallel_potrf, potrf_max_block_size
+from falkon.ooc_ops.parallel_potrf import (
+    STREAM_MODES,
+    choose_block_sizes,
+    measure_potrf_hardware,
+    parallel_potrf,
+    potrf_max_block_size,
+)
 from falkon.utils.tensor_helpers import create_fortran
 
 DTYPES = {"float32": torch.float32, "float64": torch.float64}
@@ -150,7 +158,21 @@ def usable_elements(num_gpus: int, dtype: torch.dtype, max_gpu_mem: float) -> fl
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def make_configs(args, n, G, avail):
+def blocks_per_gpu_arg(value: str):
+    return value if value == "auto" else int(value)
+
+
+def block_sizes_for(bpg, n, G, dtype, avail, work_slots):
+    """Block sizes for a ``--blocks-per-gpu`` value, within the memory budget, and the hardware measured for
+    ``auto`` (None otherwise)."""
+    max_block_size = potrf_max_block_size(n, avail, work_slots)
+    if bpg == "auto":
+        hardware = measure_potrf_hardware(tuple(range(G)), dtype, min(4096, max_block_size))
+        return choose_block_sizes(n, G, dtype, max_block_size, hardware, work_slots), hardware
+    return calc_block_sizes(max_block_size, G, n, bpg * G), None
+
+
+def make_configs(args, n, G, dtype, avail):
     """(label, function of A, block sizes, knobs) for every configuration of one problem."""
     devices = list(range(G))
     configs = []
@@ -159,13 +181,17 @@ def make_configs(args, n, G, avail):
         fn = functools.partial(run_cpp, block_sizes=bs, devices=devices)
         configs.append(("cpp (gpu_cholesky default blocks)", fn, bs, dict(impl="cpp", blocks_per_gpu=None)))
     for bpg in args.blocks_per_gpu:
-        # The same block sizes for every knob value, so that the knobs are compared on equal terms.
-        bs = calc_block_sizes(potrf_max_block_size(n, avail, max(args.work_slots)), G, n, bpg * G)
+        # The same block sizes for every knob value, so that the knobs are compared on equal terms; except with
+        # "auto", where the choice depends on the number of work slots.
+        bs, _ = block_sizes_for(bpg, n, G, dtype, avail, max(args.work_slots))
         if not args.no_cpp:
             fn = functools.partial(run_cpp, block_sizes=bs, devices=devices)
             configs.append((f"cpp blocks/gpu>={bpg}", fn, bs, dict(impl="cpp", blocks_per_gpu=bpg)))
         for ws, mode in itertools.product(args.work_slots, args.streams):
             knobs = dict(work_slots=ws, stream_mode=mode)
+            if bpg == "auto":
+                bs, hardware = block_sizes_for(bpg, n, G, dtype, avail, ws)
+                knobs["hardware"] = dataclasses.asdict(hardware)  # type: ignore[arg-type]  # not None with "auto"
             fn = functools.partial(parallel_potrf, block_sizes=bs, devices=devices, **knobs)
             label = f"torch blocks/gpu>={bpg} slots={ws} {mode}"
             configs.append((label, fn, bs, dict(impl="torch", blocks_per_gpu=bpg, **knobs)))
@@ -227,7 +253,13 @@ def run_problem(args, n, dtype_name, gpu_counts, results):
     for G in gpu_counts:
         devices = list(range(G))
         avail = usable_elements(G, dtype, args.max_gpu_mem_gb * 2**30)
-        configs = make_configs(args, n, G, avail)
+        configs = make_configs(args, n, G, dtype, avail)
+        hw = next((knobs["hardware"] for *_, knobs in configs if "hardware" in knobs), None)
+        if hw is not None:
+            print(
+                f"gpus={G} {dtype_name}: measured GEMM {hw['gemm_flops'] / 1e12:.1f} TFLOP/s and "
+                f"{hw['copy_bandwidth'] / 1e9:.1f} GB/s per GPU and direction (all GPUs copying both ways)"
+            )
         for label, fn, bs, knobs in configs:
             row = dict(n=n, dtype=dtype_name, gpus=G, label=label, blocks=len(bs), block_size=max(bs), **knobs)
             results.append(measure(args, A, devices, checker, row, fn))
@@ -308,7 +340,7 @@ def profile_run(args, G):
     AV = sym_matvec(A, V, args.chunk)
     upper0 = upper_checksum(A, args.chunk)
     budget = usable_elements(G, dtype, args.max_gpu_mem_gb * 2**30)
-    bs = calc_block_sizes(potrf_max_block_size(n, budget, ws), G, n, bpg * G)
+    bs, _ = block_sizes_for(bpg, n, G, dtype, budget, ws)
     print(
         f"n={n} {dtype_name} gpus={G} blocks={len(bs)} (size {max(bs)}) work_slots={ws} streams={mode}; "
         f"memory budget {budget * dtype.itemsize / 2**30:.2f}GB per GPU"
@@ -374,6 +406,10 @@ def print_summary(results):
             continue
         bt = min(torch_rows, key=lambda r: r["best"])
         line = f"n={key[0]} {key[1]} gpus={key[2]}: torch {bt['best']:.2f}s [{bt['label']}, k={bt['blocks']}]"
+        auto = [r for r in torch_rows if r["blocks_per_gpu"] == "auto"]
+        if auto:
+            ba = min(auto, key=lambda r: r["best"])
+            line += f" | auto {ba['best']:.2f}s [k={ba['blocks']}] ({ba['best'] / bt['best']:.2f}x the best)"
         cpp_default = [r for r in rows if r["impl"] == "cpp" and r["blocks_per_gpu"] is None]
         if cpp_default:
             line += f" | cpp default {cpp_default[0]['best']:.2f}s ({cpp_default[0]['best'] / bt['best']:.2f}x)"
@@ -388,9 +424,9 @@ def print_summary(results):
 
 
 SWEEP_DEFAULTS = dict(
-    dtype=["float32", "float64"], blocks_per_gpu=[1, 2, 4, 8], work_slots=[2], streams=list(STREAM_MODES)
+    dtype=["float32", "float64"], blocks_per_gpu=["auto", 1, 2, 4, 8], work_slots=[2], streams=list(STREAM_MODES)
 )
-PROFILE_DEFAULTS = dict(dtype=["float32"], blocks_per_gpu=[4], work_slots=[2], streams=["full"])
+PROFILE_DEFAULTS = dict(dtype=["float32"], blocks_per_gpu=["auto"], work_slots=[2], streams=["full"])
 
 
 def main():
@@ -398,7 +434,12 @@ def main():
     p.add_argument("--n", type=int, nargs="+", default=[40_000], help="matrix sizes")
     p.add_argument("--dtype", nargs="+", choices=list(DTYPES), help=f"default: {SWEEP_DEFAULTS['dtype']}")
     p.add_argument("--gpus", type=int, nargs="+", default=None, help="GPU counts to test (default: all GPUs)")
-    p.add_argument("--blocks-per-gpu", type=int, nargs="+", help=f"default: {SWEEP_DEFAULTS['blocks_per_gpu']}")
+    p.add_argument(
+        "--blocks-per-gpu",
+        type=blocks_per_gpu_arg,
+        nargs="+",
+        help=f"integers or 'auto' (default: {SWEEP_DEFAULTS['blocks_per_gpu']})",
+    )
     p.add_argument("--work-slots", type=int, nargs="+", help=f"default: {SWEEP_DEFAULTS['work_slots']}")
     p.add_argument("--streams", nargs="+", choices=STREAM_MODES, help=f"default: {SWEEP_DEFAULTS['streams']}")
     p.add_argument("--reps", type=int, default=3)

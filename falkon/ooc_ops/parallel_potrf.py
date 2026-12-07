@@ -32,11 +32,13 @@ offer asynchronously. Each tile operation is labelled with ``record_function``, 
 every kernel and copy belongs to.
 """
 
+import dataclasses
 import functools
 import itertools
 import math
+import time
 import warnings
-from typing import Any, Callable, Dict, List, Sequence
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 import torch
 from torch.profiler import record_function
@@ -58,7 +60,15 @@ except ImportError:
         )
         cudart = None  # parallel_potrf raises; the schedule can still be imported and tested on CPU
 
-__all__ = ("parallel_potrf", "parallel_potrf_runner", "potrf_max_block_size", "STREAM_MODES")
+__all__ = (
+    "parallel_potrf",
+    "parallel_potrf_runner",
+    "potrf_max_block_size",
+    "choose_block_sizes",
+    "measure_potrf_hardware",
+    "PotrfHardware",
+    "STREAM_MODES",
+)
 
 # Every stream the schedule uses has a role. Depending on the stream mode, roles share streams:
 #  - "single": one stream per GPU (no overlap; a baseline).
@@ -351,6 +361,159 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Block sizes: a model of the run time, and a quick benchmark of the hardware it depends on
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class PotrfHardware:
+    """Speed of each GPU, for one data type.
+
+    gemm_flops
+        Throughput of a large matrix product (flop/s).
+    copy_bandwidth
+        Host-GPU bandwidth in each direction while every GPU copies both ways at once (bytes/s). GPUs share PCIe
+        switches and host memory, so this is often well below the bandwidth of a lone copy.
+    """
+
+    gemm_flops: float
+    copy_bandwidth: float
+
+
+# Costs measured in a profile of parallel_potrf on A100s (n=50000, float32, 2 GPUs, tiles of 6250).
+_TRSM_SPEED = 0.63  # TRSM flop rate relative to GEMM
+_POTRF_SPEED = 0.37  # POTRF flop rate relative to GEMM
+_GPU_LATENCY = 10e-6  # added to every kernel and copy
+_HOST_TILE = 260e-6  # host time to enqueue the load, update and store of a trailing tile
+_HOST_OP = 100e-6  # host time to enqueue any other tile operation
+_HOST_TRSM_KERNEL = 12e-6  # extra host time per TRSM kernel: cuBLAS launches one per 64 columns
+# The host enqueues work while the GPUs run, but not always far enough ahead: this fraction of the shorter of the
+# two times adds to the longer one (fitted to the A100 runs).
+_HOST_GPU_EXPOSED = 0.5
+
+
+def _estimate_time(n: int, num_blocks: int, num_devices: int, elem_size: int, hw: PotrfHardware, work_slots: int):
+    """Rough run time, in seconds, of ``_potrf_schedule`` with ``num_blocks`` blocks of equal size.
+
+    Each step takes as long as the slowest of: the chain the next step waits for (TRSM of the tile below the
+    diagonal, its trip through host memory to the other GPUs, look-ahead SYRK, POTRF), and each GPU's computation,
+    loads and stores. The single host thread that enqueues all the work runs alongside.
+    """
+    T = num_blocks
+    G = min(num_devices, T)
+    b = n / T
+    copy = b * b * elem_size / hw.copy_bandwidth + _GPU_LATENCY
+    gemm = 2 * b**3 / hw.gemm_flops + _GPU_LATENCY  # SYRK too: it is computed as a full product
+    trsm = b**3 / (hw.gemm_flops * _TRSM_SPEED) + _GPU_LATENCY
+    potrf = b**3 / 3 / (hw.gemm_flops * _POTRF_SPEED) + _GPU_LATENCY
+    # A work slot is reused once its load, update and store are done: with few slots they do not overlap fully.
+    ring = max(gemm, copy, (2 * copy + gemm) / work_slots)
+    host_trsm = _HOST_OP + _HOST_TRSM_KERNEL * math.ceil(b / 64)
+    owner = _block_owners(T, G)
+    rows = [[r for r in range(T) if owner[r] == d] for d in range(G)]
+    gpu_time, host_time = copy + potrf, 0.0
+    for i in range(T - 1):
+        step = trsm + gemm + potrf + (2 * copy if G > 1 else 0)
+        for d in range(G):
+            mine = [r for r in rows[d] if r > i]
+            if not mine:
+                continue
+            updates = sum(r - i for r in mine)  # tiles (r, y) with i < y <= r
+            fetched = max(mine) - i - len(mine) + (owner[i] != d)  # tiles of column i from other GPUs
+            compute = len(mine) * (trsm + gemm) + (updates - len(mine)) * ring
+            step = max(step, compute, (updates + fetched) * copy)
+            host_time += updates * _HOST_TILE + len(mine) * host_trsm + fetched * _HOST_OP
+        gpu_time += step
+    return max(gpu_time, host_time) + _HOST_GPU_EXPOSED * min(gpu_time, host_time)
+
+
+def choose_block_sizes(
+    n: int,
+    num_devices: int,
+    dtype: torch.dtype,
+    max_block_size: int,
+    hardware: PotrfHardware,
+    work_slots: int = 2,
+) -> List[int]:
+    """Block sizes for ``parallel_potrf`` that minimize an estimate of its run time.
+
+    Few large blocks leave GPUs idle while they wait for each other; many small ones make the host thread, which
+    enqueues every tile operation, the bottleneck, and with fast GPUs and slow links the copies too. The estimate
+    weighs both from the speed of the hardware (``measure_potrf_hardware``). In sweeps on 2-4 A100s
+    (n=25000-100000, both data types), its picks that were among the block counts tried ran within 6% of the
+    fastest one, and mostly were the fastest.
+
+    The number of blocks is a multiple of ``num_devices`` (fewer if ``n`` is smaller), and no block is larger than
+    ``max_block_size``.
+    """
+    G = max(1, min(num_devices, n))
+    elem_size = sizeof_dtype(dtype)
+    T = G * math.ceil(math.ceil(n / max_block_size) / G)
+    best_T, best_time = T, _estimate_time(n, T, G, elem_size, hardware, work_slots)
+    while T + G <= n:
+        T += G
+        t = _estimate_time(n, T, G, elem_size, hardware, work_slots)
+        if t < best_time:
+            best_T, best_time = T, t
+        elif t > 1.5 * best_time:  # host time grows as T^3: no better block count further on
+            break
+    return calc_block_sizes(max_block_size, G, n, best_T)
+
+
+def _round_log(x: float, steps_per_octave: int = 4) -> float:
+    return 2 ** (round(steps_per_octave * math.log2(x)) / steps_per_octave)
+
+
+@functools.lru_cache(maxsize=None)
+def measure_potrf_hardware(devices: Tuple[int, ...], dtype: torch.dtype, size: int = 4096) -> PotrfHardware:
+    """Measures the GEMM throughput and the host-GPU bandwidth of ``devices``, in about 0.1s.
+
+    The slowest GPU counts. Copies run on every GPU in both directions at once, as during the factorization. Each
+    GPU needs three ``size x size`` buffers, and the host a pinned buffer of 64MB. Results are cached, and rounded
+    to steps of 2^(1/4) (19%) so that timing noise seldom changes the block sizes chosen from them.
+    """
+    reps = 3
+    devs = [torch.device("cuda", d) for d in devices]
+    copy_numel = min(size * size, 2**25 // sizeof_dtype(dtype))  # 32MB per copy
+    host = torch.empty(2 * copy_numel, dtype=dtype, pin_memory=True)
+    # a generator of our own, to leave the global random state alone
+    gens = [torch.Generator(d).manual_seed(0) for d in devs]
+    bufs = [torch.randn(3, size, size, dtype=dtype, device=d, generator=g) for d, g in zip(devs, gens)]
+    copy_streams = [(torch.cuda.Stream(d), torch.cuda.Stream(d)) for d in devs]
+
+    def timed(enqueue) -> float:
+        enqueue()  # warm-up
+        for d in devs:
+            torch.cuda.synchronize(d)
+        t0 = time.perf_counter()
+        for _ in range(reps):
+            enqueue()
+        for d in devs:
+            torch.cuda.synchronize(d)
+        return (time.perf_counter() - t0) / reps
+
+    def gemms():
+        for d, (a, b, c) in zip(devs, bufs):
+            with torch.cuda.device(d):
+                torch.mm(a, b, out=c)
+
+    def copies():
+        for d, (a, _, c), (h2d, d2h) in zip(devs, bufs, copy_streams):
+            with torch.cuda.device(d):
+                with torch.cuda.stream(h2d):
+                    a.view(-1)[:copy_numel].copy_(host[:copy_numel], non_blocking=True)
+                with torch.cuda.stream(d2h):
+                    host[copy_numel:].copy_(c.view(-1)[:copy_numel], non_blocking=True)
+
+    gemm_time = timed(gemms)
+    copy_time = timed(copies)
+    return PotrfHardware(
+        gemm_flops=_round_log(2 * size**3 / gemm_time),
+        copy_bandwidth=_round_log(copy_numel * sizeof_dtype(dtype) / copy_time),
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Public functions
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -387,7 +550,7 @@ def parallel_potrf(
         Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Block-rows are dealt to the devices
         back and forth (``devices[0], devices[1], ..., devices[-1], devices[-1], ..., devices[0], devices[0], ...``).
         Each GPU needs ``2 * len(block_sizes) + work_slots + 2`` tiles of
-        ``max(block_sizes) ** 2`` elements.
+        ``max(block_sizes) ** 2`` elements. ``choose_block_sizes`` picks fast ones.
     devices
         CUDA device indices.
     work_slots
@@ -441,29 +604,35 @@ def parallel_potrf_runner(
     min_blocks: int | None = None,
     work_slots: int = 2,
     stream_mode: str = "full",
+    hardware: PotrfHardware | None = None,
 ) -> torch.Tensor:
     """Drop-in replacement for ``ooc_potrf._parallel_potrf_runner``.
 
     Lower Cholesky of a Fortran-ordered matrix A
 
-    Chooses the block sizes from the free memory of the GPUs (``actual_free_mem`` of each entry of ``gpu_info``).
-    ``min_blocks`` is the minimum number of blocks (default: ``opt.chol_par_blk_multiplier``); more blocks mean
-    more parallelism between GPUs but smaller, less efficient tiles.
+    The largest block size is set by the free memory of the GPUs (``actual_free_mem`` of each entry of
+    ``gpu_info``). Within that limit, ``choose_block_sizes`` picks the number of blocks, from the speed of the GPUs:
+    ``hardware``, or else ``measure_potrf_hardware`` (about 0.1s, once per process for given devices and data type).
+    With ``min_blocks``, the blocks are instead the largest that fit, at least ``min_blocks`` of them.
     """
     n = A.shape[0]
+    devices = [g.Id for g in gpu_info]
     avail = min(g.actual_free_mem for g in gpu_info) / sizeof_dtype(A.dtype)
     max_block_size = potrf_max_block_size(n, avail, work_slots)
     if max_block_size < 1:
         raise RuntimeError(
             f"Cannot run parallel POTRF with minimum available memory of {avail * sizeof_dtype(A.dtype) / 2**20:.2f}MB"
         )
-    if min_blocks is None:
-        min_blocks = opt.chol_par_blk_multiplier
-    block_sizes = calc_block_sizes(max_block_size, len(gpu_info), n, min_blocks)
+    if min_blocks is not None:
+        block_sizes = calc_block_sizes(max_block_size, len(devices), n, min_blocks)
+    else:
+        if hardware is None:
+            hardware = measure_potrf_hardware(tuple(devices), A.dtype, min(4096, max_block_size))
+        block_sizes = choose_block_sizes(n, len(devices), A.dtype, max_block_size, hardware, work_slots)
     return parallel_potrf(
         A,
         block_sizes,
-        [g.Id for g in gpu_info],
+        devices,
         work_slots=work_slots,
         stream_mode=stream_mode,
     )
