@@ -143,7 +143,15 @@ def can_do_ic(A: torch.Tensor, device: DeviceInfo):
 
 
 def gpu_cholesky(A: torch.Tensor, upper: bool, clean: bool, overwrite: bool, opt: FalkonOptions) -> torch.Tensor:
-    """
+    """Cholesky decomposition of square matrix ``A`` with GPU computations
+
+    This function dispatches to the standard cuSolver interface when ``A`` is already
+    on the GPU, or when it is small enough to fit in GPU memory. Otherwise it dispatches
+    to a **out-of-core** algorithm which allows to complete the decomposition even if
+    ``A`` does not entirely fit on the GPU.
+    The optional parameters allow to perform an **in-place** decomposition where the
+    result is stored in the same memory as the input ``A`` itself.
+
     Parameters
     -----------
     A : torch.Tensor
@@ -169,6 +177,9 @@ def gpu_cholesky(A: torch.Tensor, upper: bool, clean: bool, overwrite: bool, opt
     The factorization will always be the 'lower' version of the factorization
     which could however end up on the upper-triangular part of the matrix
     in case A is not Fortran contiguous to begin with.
+    Note that the out-of-core algorithm only works for *lower* decompositions on
+    Fortran-contiguous inputs (or equivalently upper decompositions for
+    C-contiguous inputs). Otherwise the function will raise an error.
     """
     # Handle 'overwrite' option immediately so that its usage is reflected in memory
     # availability (in case A is on GPU).
