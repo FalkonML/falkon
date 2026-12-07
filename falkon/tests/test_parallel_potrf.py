@@ -14,7 +14,7 @@ import pytest
 import torch
 
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
-from falkon.ooc_ops.parallel_potrf import STREAM_MODES, _potrf_schedule, _stream_roles
+from falkon.ooc_ops.parallel_potrf import STREAM_MODES, _block_owners, _potrf_schedule, _stream_roles
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import memory_checker
 from falkon.tests.gen_random import gen_random_pd
@@ -169,6 +169,12 @@ def test_simulator_catches_missing_waits(stream_mode):
         except (AssertionError, RuntimeError):
             failures += 1
     assert failures == 5
+
+
+def test_block_owners():
+    assert _block_owners(8, 3) == [0, 1, 2, 2, 1, 0, 0, 1]
+    assert _block_owners(3, 1) == [0, 0, 0]
+    assert _block_owners(2, 4) == [0, 1]
 
 
 def test_requires_cuda_python(monkeypatch):

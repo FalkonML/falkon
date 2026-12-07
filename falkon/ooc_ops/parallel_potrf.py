@@ -6,8 +6,9 @@ upper triangle may hold unrelated data (the Falkon preconditioner stores a secon
 
 Algorithm
 ---------
-Right-looking tiled Cholesky with one step of look-ahead. Block-row ``b`` is owned by GPU ``b % num_gpus``, which
-performs every update of the tiles in that row (the same distribution as the C++ kernel). At step ``i``:
+Right-looking tiled Cholesky with one step of look-ahead. Each block-row is owned by one GPU, which performs every
+update of the tiles in that row. Rows are dealt to the GPUs back and forth (see ``_block_owners``), which balances the
+work better than the C++ kernel's ``b % num_gpus``. At step ``i``:
 
 1. TRSM: the owner of each row ``b > i`` computes ``L[b, i] = A[b, i] L[i, i]^-T`` and writes it to host.
 2. Each GPU fetches the tiles ``L[y, i]`` it needs from the other GPUs (through host memory).
@@ -177,6 +178,17 @@ def _update_tile(t: torch.Tensor, Lb: torch.Tensor, Ly: torch.Tensor, scratch: t
 # ---------------------------------------------------------------------------------------------------------------
 
 
+def _block_owners(num_blocks: int, num_devices: int) -> List[int]:
+    """GPU owning each block-row, dealt back and forth: ``0, 1, ..., G-1, G-1, ..., 1, 0, 0, 1, ...``.
+
+    Row ``b`` receives about ``b^2 / 2`` tile updates, so with ``b % G`` the last GPU of every round of ``G`` rows
+    gets the most work, and the differences add up: with 4 GPUs and 4 rows each, the busiest GPU does 29% more than
+    the average. Reversing every other round cancels them out (8% in the same case).
+    """
+    G = num_devices
+    return [b % G if (b // G) % 2 == 0 else G - 1 - b % G for b in range(num_blocks)]
+
+
 class PotrfGPUState:
     """Per-GPU state of the schedule."""
 
@@ -207,7 +219,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     G = min(rt.num_devices, tot_tiles)  # extra GPUs would have no rows
     starts = [0, *itertools.accumulate(block_sizes)]
     tile_numel = max(block_sizes) ** 2
-    owner = [b % G for b in range(tot_tiles)]
+    owner = _block_owners(tot_tiles, G)
     rows = [[b for b in range(tot_tiles) if owner[b] == d] for d in range(G)]
     devs = [PotrfGPUState(rt, d, tot_tiles, tile_numel, work_slots, A.dtype) for d in range(G)]
     infos: List = []
@@ -370,8 +382,9 @@ def parallel_potrf(
         Square float32/float64 CPU tensor in column-major (Fortran) order. It should be in pinned memory, otherwise
         copies do not overlap with computation.
     block_sizes
-        Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Block-row ``b`` is processed by
-        ``devices[b % len(devices)]``. Each GPU needs ``2 * len(block_sizes) + work_slots + 2`` tiles of
+        Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Block-rows are dealt to the devices
+        back and forth (``devices[0], devices[1], ..., devices[-1], devices[-1], ..., devices[0], devices[0], ...``).
+        Each GPU needs ``2 * len(block_sizes) + work_slots + 2`` tiles of
         ``max(block_sizes) ** 2`` elements.
     devices
         CUDA device indices.
