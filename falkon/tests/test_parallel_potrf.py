@@ -14,20 +14,27 @@ import pytest
 import torch
 
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
-from falkon.ooc_ops.parallel_potrf import STREAM_MODES, _block_owners, _potrf_schedule, _stream_roles
+from falkon.ooc_ops.parallel_potrf import (
+    STREAM_MODES,
+    _block_owners,
+    _potrf_schedule,
+    _stream_roles,
+    parallel_potrf,
+    parallel_potrf_runner,
+    potrf_max_block_size,
+)
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import memory_checker
 from falkon.tests.gen_random import gen_random_pd
 from falkon.utils import decide_cuda
-from falkon.ooc_ops.parallel_potrf import parallel_potrf, parallel_potrf_runner, potrf_max_block_size
-from falkon.utils.tensor_helpers import create_fortran
 
 TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
 
 GPU_PARAMS = [
     pytest.param(1, marks=pytest.mark.skipif(torch.cuda.device_count() < 1, reason="Needs 1 GPUs.")),
-    pytest.param(2, marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Needs 2 GPUs."))
+    pytest.param(2, marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Needs 2 GPUs.")),
 ]
+
 
 class _SimStream:
     def __init__(self):
@@ -41,16 +48,13 @@ class _SimEvent:
 
 
 class SimRuntime:
-    """CPU stand-in for ``_CudaRuntime``. 
+    """CPU stand-in for ``_CudaRuntime``.
     Work runs in ``finish``, in a random order allowed by the dependencies.
     """
 
     def __init__(self, num_devices: int, stream_mode: str, seed: int, max_burst: int = 6):
         self.num_devices = num_devices
-        self._roles = [
-            _stream_roles(stream_mode, lambda prio: _SimStream()) 
-            for _ in range(num_devices)
-        ]
+        self._roles = [_stream_roles(stream_mode, lambda prio: _SimStream()) for _ in range(num_devices)]
         self.rng = random.Random(seed)
         self.max_burst = max_burst
 
@@ -136,8 +140,8 @@ def test_schedule_random_orders(n, block_sizes, num_devices, stream_mode, work_s
     for seed in range(5):
         A, L_ref, upper = make_problem(n, seed=seed)
         _potrf_schedule(
-            A, 
-            block_sizes, 
+            A,
+            block_sizes,
             SimRuntime(num_devices, stream_mode, seed=seed),  # type: ignore
             work_slots,
         )
@@ -217,7 +221,7 @@ def test_runner_respects_memory_budget(num_gpus, stream_mode):
     extra = {}
     for d in range(torch.cuda.device_count()):
         if d < num_gpus:
-            extra[d] = 8 * 2 ** 20 if torch.cuda.get_device_capability(d)[0] < 9 else 32 * 2 ** 20
+            extra[d] = 8 * 2**20 if torch.cuda.get_device_capability(d)[0] < 9 else 32 * 2**20
             if stream_mode == "full":
                 extra[d] *= 2
         else:
@@ -227,7 +231,7 @@ def test_runner_respects_memory_budget(num_gpus, stream_mode):
     A, L_ref, upper = make_problem(n)
     A = A.pin_memory()
     with pytest.raises(MemoryError):
-        extra_too_low = {k: max(0, v - 2 * 2 ** 20) for k, v in extra.items()}
+        extra_too_low = {k: max(0, v - 2 * 2**20) for k, v in extra.items()}
         with memory_checker(opt, extra_mem=extra_too_low, check_cpu=False) as new_opt:
             parallel_potrf_runner(A, new_opt, gpu_info, work_slots=2, stream_mode=stream_mode)
     # Check 2: if extra is correct, mem test passes
@@ -236,7 +240,7 @@ def test_runner_respects_memory_budget(num_gpus, stream_mode):
     with memory_checker(opt, extra_mem=extra, check_cpu=False) as new_opt:
         parallel_potrf_runner(A, new_opt, gpu_info, work_slots=2, stream_mode=stream_mode)
     assert_factorized(A, L_ref, upper)
-    
+
     # start = {}
     # for d in range(num_gpus):
     #     torch.cuda.reset_peak_memory_stats(d)

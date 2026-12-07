@@ -1,4 +1,3 @@
-
 import numpy as np
 import scipy.linalg.lapack as sll
 import torch
@@ -37,4 +36,3 @@ def cpu_potrf(A: torch.Tensor, upper: bool, clean: bool, overwrite: bool) -> tor
     if not np.shares_memory(out, Anp):  # f2py silently copied: should never happen
         raise RuntimeError("scipy potrf did not operate in-place")
     return A
-    

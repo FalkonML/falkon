@@ -43,7 +43,7 @@ def memory_checker(opt: FalkonOptions, extra_mem=0, check_cpu=True):
     # Check memory usage
     if mem_check and not is_cpu:
         if not is_cpu and isinstance(extra_mem, (int, float)):
-            extra_mem = {dev: extra_mem for dev in range(torch.cuda.device_count())}
+            extra_mem = dict.fromkeys(range(torch.cuda.device_count()), extra_mem)
         for dev in range(torch.cuda.device_count()):
             used_ram = tcd.max_memory_allocated(dev) - start_ram[dev] - extra_mem[dev]
             if used_ram > opt.max_gpu_mem:
