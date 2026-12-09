@@ -13,7 +13,7 @@ from torch.profiler import record_function
 
 from falkon import la_helpers
 from falkon.options import FalkonOptions
-from falkon.utils.device_copy import copy
+from falkon.utils.device_copy import copy, copy_to_device, copy_to_host
 from falkon.utils.devices import DeviceInfo, get_device_info
 from falkon.utils.helpers import sizeof_dtype, solve_quad
 from falkon.utils.tensor_helpers import copy_same_stride, create_fortran, is_f_contig
@@ -83,21 +83,14 @@ class _CudaRuntime:
         stream.wait_event(ev)  # a no-op on the GPU if ev was recorded on the same stream
 
     def copy(self, d: int, stream, dst: torch.Tensor, src: torch.Tensor) -> None:
-        # cudaMemcpy2DAsync needs the stream's device to be current
+        """Asynchronous 2D copy between matrices that are both column-major or both row-major (any leading
+        dimension), on ``stream``."""
+        # The copies run on the current stream, and cudaMemcpy2DAsync needs the stream's device to be current
         with torch.cuda.stream(stream), torch.cuda.device(self.devices[d]):
-            es = dst.element_size()
-            (err,) = cudart.cudaMemcpy2DAsync(
-                dst.data_ptr(),
-                dst.stride(1) * es,
-                src.data_ptr(),
-                src.stride(1) * es,
-                dst.shape[0] * es,
-                dst.shape[1],
-                cudart.cudaMemcpyKind.cudaMemcpyDefault,
-                stream.cuda_stream,
-            )
-            if err != cudart.cudaError_t.cudaSuccess:
-                raise RuntimeError(f"cudaMemcpy2DAsync failed with {err}")
+            if src.is_cuda and not dst.is_cuda:
+                copy_to_host(dst.shape[0], dst.shape[1], src, 0, 0, dst, 0, 0, non_blocking=True)
+            else:  # host to device, or device to device
+                copy_to_device(dst.shape[0], dst.shape[1], src, 0, 0, dst, 0, 0, non_blocking=True)
 
     def finish(self) -> None:
         for roles in self._roles:

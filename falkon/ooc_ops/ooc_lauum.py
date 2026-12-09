@@ -1,28 +1,22 @@
 import math
-import threading
-from typing import List, Optional
+from typing import Optional
 
 import torch
 
 from falkon.options import FalkonOptions
-from falkon.utils import PropagatingThread, devices
+from falkon.utils import devices
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.stream_utils import sync_current_stream
 from falkon.utils.tensor_helpers import copy_same_stride, is_contig, is_f_contig
 
 from .ooc_utils import calc_block_sizes3
-from .parallel_lauum import BlockAlloc, par_lauum_c_lower, par_lauum_f_lower
+from .parallel_lauum import par_lauum_lower
 
 __all__ = ("gpu_lauum",)
 
 
 def _parallel_lauum_runner(A, write_opposite: bool, gpu_info):
-    # Choose target:
-    if is_f_contig(A):
-        target = par_lauum_f_lower
-    elif is_contig(A):
-        target = par_lauum_c_lower
-    else:
+    if not (is_f_contig(A) or is_contig(A)):
         raise NotImplementedError("Parallel LAUUM is only implemented for contiguous matrices")
 
     N = A.shape[0]
@@ -32,13 +26,8 @@ def _parallel_lauum_runner(A, write_opposite: bool, gpu_info):
         sync_current_stream(A.device)
         gpu_info = [g for g in gpu_info if g.Id == A.device.index]
         avail_ram = gpu_info[0].actual_free_mem / dts
-        if target.__name__ == "par_lauum_f_lower":
-            # Each GPU should hold in memory two additional blocks (2*B^2 <= M)
-            # and 1 full column.
-            max_block_size = int(math.floor((-N + math.sqrt(N**2 + 8 * avail_ram)) / 4))
-        else:
-            # Same RAM requirements as the out-of-core version
-            max_block_size = int(math.floor((-2 * N + math.sqrt(4 * N**2 + 8 * avail_ram)) / 4))
+        # The GPU holds one column of blocks (column r is read from A) and two blocks: 2B^2 + NB <= M.
+        max_block_size = int(math.floor((-N + math.sqrt(N**2 + 8 * avail_ram)) / 4))
         if max_block_size < 1:
             raise RuntimeError(
                 f"Cannot run parallel LAUUM with minimum available memory of {avail_ram * dts / 2**20:.2f}MB"
@@ -62,33 +51,9 @@ def _parallel_lauum_runner(A, write_opposite: bool, gpu_info):
 
         block_sizes = calc_block_sizes3(max_block_size, len(gpu_info), N)
 
-    # Create BlockAlloc objects describing the subdivision of input
-    block_allocations: List[BlockAlloc] = []
-    cur_n = 0
-    for bs in block_sizes:
-        block_allocations.append(BlockAlloc(start=cur_n, end=cur_n + bs, length=bs))
-        cur_n += bs
-
-    num_gpus = len(gpu_info)
-    if num_gpus < 1:
+    if len(gpu_info) < 1:
         raise ValueError("Parallel LAUUM can only run when a GPU is available.")
-    barrier = threading.Barrier(num_gpus, timeout=1000)
-    threads = []
-    for _gpu_idx, g in enumerate(gpu_info):
-        # Assign rows to GPUs round-robin. Use _gpu_idx instead of g.Id since the latter
-        # may not contain all integers from 0.
-        gid_allocs = [i for i in range(len(block_allocations)) if i % num_gpus == _gpu_idx]
-        t = PropagatingThread(
-            target=target,
-            name=f"GPU-{g.Id}",
-            args=(A, block_allocations, gid_allocs, barrier, g.Id, write_opposite),
-        )
-        threads.append(t)
-
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    par_lauum_lower(A, block_sizes, devices=[g.Id for g in gpu_info], write_opposite=write_opposite)
     return A
 
 

@@ -196,6 +196,8 @@ def copy_to_host(rows, cols, D, Di, Dj, H, Hi, Hj, non_blocking=False):
                 width=cols * dts,
                 height=rows,
             )
+    else:
+        raise ValueError(f"Cannot copy from a non-contiguous device matrix (strides {D_narrow.stride()}).")
 
     if H.dtype != D.dtype:
         assert H_narrow_final is not None
@@ -244,4 +246,6 @@ def copy_to_device(rows, cols, H, Hi, Hj, D, Di, Dj, non_blocking=False):
                 width=cols * dts,
                 height=rows,
             )
+    else:
+        raise ValueError(f"Cannot copy from a non-contiguous host matrix (strides {H_narrow.stride()}).")
     return D_narrow
