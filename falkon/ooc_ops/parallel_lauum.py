@@ -7,14 +7,12 @@ import numpy as np
 import torch
 
 from falkon.c_ext import (
-    cublas_2d_copy_to_host_async,
     cublas_gemm,
     cublas_syrk,
     cublas_trmm,
-    cuda_2d_copy_async,
     lauum_cuda,
 )
-from falkon.utils.device_copy import copy
+from falkon.utils.device_copy import copy, cublas_2d_copy_to_host_async, cuda_2d_copy_async
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.stream_utils import sync_current_stream
 from falkon.utils.tensor_helpers import create_fortran, extract_fortran, extract_same_stride
@@ -27,17 +25,6 @@ class BlockAlloc:
     start: int
     end: int
     length: int
-
-
-def _rounddown(num, multiple):
-    return int(math.floor(num / multiple) * multiple)
-
-
-def _round_nb_size(size, multiple):
-    if size > multiple:
-        return _rounddown(size, multiple)
-    else:
-        return max(1, size)
 
 
 def _extract_flat(flat_tn, size, other, offset):
@@ -401,7 +388,7 @@ def par_lauum_c_lower(
                         cublas_2d_copy_to_host_async(
                             rows=bb.length,
                             cols=br.length,
-                            elemSize=dts,
+                            elem_size=dts,
                             dev_tensor=ccb,
                             lda=max_block_size,
                             host_tensor=temp_bb,
@@ -413,7 +400,7 @@ def par_lauum_c_lower(
                         cublas_2d_copy_to_host_async(
                             rows=bb.length,
                             cols=br.length,
-                            elemSize=dts,
+                            elem_size=dts,
                             dev_tensor=ccb,
                             lda=max_block_size,
                             host_tensor=A[br.start, bb.start],
