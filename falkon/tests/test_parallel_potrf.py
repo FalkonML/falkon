@@ -16,13 +16,13 @@ import torch
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
 from falkon.ooc_ops.parallel_potrf import (
     STREAM_MODES,
-    PotrfHardware,
+    MeasuredHardware,
     _block_owners,
     _potrf_schedule,
     _stream_roles,
     choose_block_sizes,
     measure_potrf_hardware,
-    parallel_potrf,
+    ooc_potrf,
     parallel_potrf_runner,
     potrf_max_block_size,
 )
@@ -184,7 +184,7 @@ def test_block_owners():
     assert _block_owners(2, 4) == [0, 1]
 
 
-A100 = {torch.float32: PotrfHardware(20.5e12, 14.8e9), torch.float64: PotrfHardware(19e12, 14.8e9)}
+A100 = {torch.float32: MeasuredHardware(20.5e12, 14.8e9), torch.float64: MeasuredHardware(19e12, 14.8e9)}
 
 
 @pytest.mark.parametrize(
@@ -214,8 +214,8 @@ def test_choose_block_sizes_limits():
 
 def test_choose_block_sizes_follows_hardware():
     """slower copies, relative to computation, call for larger tiles"""
-    fast = choose_block_sizes(50000, 2, torch.float32, 50000, PotrfHardware(20e12, 50e9))
-    slow = choose_block_sizes(50000, 2, torch.float32, 50000, PotrfHardware(20e12, 5e9))
+    fast = choose_block_sizes(50000, 2, torch.float32, 50000, MeasuredHardware(20e12, 50e9))
+    slow = choose_block_sizes(50000, 2, torch.float32, 50000, MeasuredHardware(20e12, 5e9))
     assert len(slow) < len(fast)
 
 
@@ -224,7 +224,7 @@ def test_requires_cuda_python(monkeypatch):
 
     monkeypatch.setattr(module, "cudart", None)
     with pytest.raises(ImportError, match="cuda-python"):
-        module.parallel_potrf(torch.eye(4).T, [2, 2], [0])
+        module.ooc_potrf(torch.eye(4).T, [2, 2], [0])
 
 
 @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
@@ -236,7 +236,7 @@ def test_cuda_matches_reference(dtype, num_gpus, stream_mode):
     A, L_ref, junk = make_problem(n, dtype)
     A = A.pin_memory()
     block_sizes = calc_block_sizes(300, num_gpus, n, 1)
-    parallel_potrf(A, block_sizes, list(range(num_gpus)), stream_mode=stream_mode)
+    ooc_potrf(A, block_sizes, list(range(num_gpus)), stream_mode=stream_mode)
     assert_factorized(A, L_ref, junk)
 
 
@@ -246,7 +246,7 @@ def test_cuda_not_positive_definite(num_gpus):
     A, _, _ = make_problem(600)
     A[437, 437] = -1e4
     with pytest.raises(RuntimeError, match="leading minor of order 438 is not positive definite"):
-        parallel_potrf(A, [150] * 4, list(range(num_gpus)))
+        ooc_potrf(A, [150] * 4, list(range(num_gpus)))
 
 
 @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")

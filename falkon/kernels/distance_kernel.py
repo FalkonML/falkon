@@ -8,7 +8,7 @@ from falkon import sparse
 from falkon.kernels import KeopsKernelMixin
 from falkon.kernels.diff_kernel import DiffKernel
 from falkon.la_helpers import square_norm
-from falkon.mmv_ops.utils import CUDA_EXTRA_MM_RAM
+from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.options import FalkonOptions
 from falkon.sparse import SparseTensor
 from falkon.utils.helpers import sizeof_dtype
@@ -49,7 +49,7 @@ def _distance_kernel_extra_mem(
 ):
     # TODO: Consider CPU-CPU case (especially wrt to sparse mm)
     base = {
-        "0": CUDA_EXTRA_MM_RAM / sizeof_dtype(dtype),
+        "0": get_cublas_extra_mem() / sizeof_dtype(dtype),
     }
     div_sigma = {
         "nd": 1,

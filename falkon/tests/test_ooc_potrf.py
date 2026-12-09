@@ -5,7 +5,7 @@ import pytest
 import scipy.linalg.lapack as scll
 import torch
 
-from falkon.mmv_ops.utils import CUDA_EXTRA_MM_RAM
+from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import memory_checker
 from falkon.tests.gen_random import gen_random_pd
@@ -65,7 +65,7 @@ def run_potrf_test(problem, opt, input_device, upper, clean, overwrite):
     orig_stride = A.stride()
     orig_ptr = A.data_ptr()
 
-    with memory_checker(opt, extra_mem=CUDA_EXTRA_MM_RAM) as new_opt:
+    with memory_checker(opt, extra_mem=get_cublas_extra_mem(n_streams=2)) as new_opt:
         C_gpu = gpu_cholesky(A, upper=upper, clean=clean, overwrite=overwrite, opt=new_opt)
 
     assert orig_stride == C_gpu.stride(), "gpu_cholesky modified matrix stride."

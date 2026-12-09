@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from falkon.kernels import GaussianKernel, LaplacianKernel, MaternKernel, PolynomialKernel
-from falkon.mmv_ops.utils import CUDA_EXTRA_MM_RAM
+from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import fix_mats, memory_checker
 from falkon.tests.gen_random import gen_random, gen_sparse_matrix
@@ -107,7 +107,7 @@ def fix_options(opt):
     return dataclasses.replace(
         opt,
         max_cpu_mem=opt.max_cpu_mem,
-        max_gpu_mem=opt.max_gpu_mem + CUDA_EXTRA_MM_RAM,
+        max_gpu_mem=opt.max_gpu_mem + get_cublas_extra_mem(),
     )
 
 

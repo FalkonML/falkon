@@ -2,6 +2,7 @@ import dataclasses
 from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
+from pyparsing import traceParseAction
 import torch
 
 from falkon.options import BaseOptions
@@ -23,7 +24,7 @@ __all__ = (
     "_is_incore",
     "_dev_from_id",
     "create_output_mat",
-    "CUDA_EXTRA_MM_RAM",
+    "get_cublas_extra_mem",
 )
 
 
@@ -39,8 +40,21 @@ def _check_contiguity(*args: Tuple[Optional[torch.Tensor], str]) -> None:
             raise ValueError(f"Tensor '{name}' must be memory contiguous")
 
 
-# CuBLAS requires ~8MB of memory per device (pre 9.x compatibility). Post is 32MB?
-CUDA_EXTRA_MM_RAM = 8519680
+def get_cublas_extra_mem(device: torch.device | int | None = None, n_streams: int = 1) -> int:
+    # CuBLAS requires ~8MB of memory per stream (pre 9.x compatibility). Post is 32MB?
+    if device is None:
+        if torch.cuda.is_available():
+            device = torch.cuda.current_device()
+        else:
+            device = torch.device("cpu")
+    if isinstance(device, int):
+        device = torch.device(f"cuda:{device}")
+    if device.type == "cpu":
+        return 0
+    if torch.cuda.get_device_capability(device)[0] < 9:
+        return 8519680 * n_streams
+    else:
+        return 32 * 2**20 * n_streams
 
 
 def _get_gpu_info(opt: BaseOptions, slack: float = 0.9) -> List[DeviceInfo]:
