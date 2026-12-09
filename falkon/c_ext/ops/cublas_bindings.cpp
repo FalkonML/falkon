@@ -7,98 +7,6 @@
 namespace falkon {
 namespace ops {
 
-void cublas_2d_copy_to_dev_async (
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& host_tensor,
-        const int64_t lda,
-        at::Tensor& dev_tensor,
-        const int64_t ldb) {
-    static auto op = c10::Dispatcher::singleton()
-                       .findSchemaOrThrow("falkon::cublas_2d_copy_to_dev_async", "")
-                       .typed<decltype(cublas_2d_copy_to_dev_async)>();
-    at::AutoDispatchBelowAutograd guard;
-    at::tracer::impl::NoTracerDispatchMode tracer_guard;
-    return op.call(
-        rows,
-        cols,
-        elemSize,
-        host_tensor,
-        lda,
-        dev_tensor,
-        ldb
-    );
-}
-void cublas_2d_copy_to_dev (
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& host_tensor,
-        const int64_t lda,
-        at::Tensor& dev_tensor,
-        const int64_t ldb) {
-    static auto op = c10::Dispatcher::singleton()
-                       .findSchemaOrThrow("falkon::cublas_2d_copy_to_dev", "")
-                       .typed<decltype(cublas_2d_copy_to_dev)>();
-    at::AutoDispatchBelowAutograd guard;
-    at::tracer::impl::NoTracerDispatchMode tracer_guard;
-    return op.call(
-        rows,
-        cols,
-        elemSize,
-        host_tensor,
-        lda,
-        dev_tensor,
-        ldb
-    );
-}
-void cublas_2d_copy_to_host_async(
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& dev_tensor,
-        const int64_t lda,
-        at::Tensor& host_tensor,
-        const int64_t ldb) {
-    static auto op = c10::Dispatcher::singleton()
-                       .findSchemaOrThrow("falkon::cublas_2d_copy_to_host_async", "")
-                       .typed<decltype(cublas_2d_copy_to_host_async)>();
-    at::AutoDispatchBelowAutograd guard;
-    at::tracer::impl::NoTracerDispatchMode tracer_guard;
-    return op.call(
-        rows,
-        cols,
-        elemSize,
-        dev_tensor,
-        lda,
-        host_tensor,
-        ldb
-    );
-}
-void cublas_2d_copy_to_host(
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& dev_tensor,
-        const int64_t lda,
-        at::Tensor& host_tensor,
-        const int64_t ldb) {
-    static auto op = c10::Dispatcher::singleton()
-                       .findSchemaOrThrow("falkon::cublas_2d_copy_to_host", "")
-                       .typed<decltype(cublas_2d_copy_to_host)>();
-    at::AutoDispatchBelowAutograd guard;
-    at::tracer::impl::NoTracerDispatchMode tracer_guard;
-    return op.call(
-        rows,
-        cols,
-        elemSize,
-        dev_tensor,
-        lda,
-        host_tensor,
-        ldb
-    );
-}
 
 void cublas_trsm(
         const at::Tensor& A,
@@ -237,14 +145,6 @@ void cublas_syrk(
 }
 
 TORCH_LIBRARY_FRAGMENT(falkon, m) {
-  m.def(TORCH_SELECTIVE_SCHEMA(
-      "falkon::cublas_2d_copy_to_dev_async(int rows, int cols, int elemSize, Tensor host_tensor, int lda, Tensor (a!) dev_tensor, int ldb) -> ()"));
-  m.def(TORCH_SELECTIVE_SCHEMA(
-      "falkon::cublas_2d_copy_to_dev(int rows, int cols, int elemSize, Tensor host_tensor, int lda, Tensor (a!) dev_tensor, int ldb) -> ()"));
-  m.def(TORCH_SELECTIVE_SCHEMA(
-      "falkon::cublas_2d_copy_to_host_async(int rows, int cols, int elemSize, Tensor dev_tensor, int lda, Tensor (a!) host_tensor, int ldb) -> ()"));
-  m.def(TORCH_SELECTIVE_SCHEMA(
-      "falkon::cublas_2d_copy_to_host(int rows, int cols, int elemSize, Tensor dev_tensor, int lda, Tensor (a!) host_tensor, int ldb) -> ()"));
   m.def(TORCH_SELECTIVE_SCHEMA(
       "falkon::cublas_trsm(Tensor A, Tensor (a!) B, Scalar alpha, bool left, bool upper, bool transpose, bool unitriangular, int m, int n, int lda, int ldb) -> ()"));
   m.def(TORCH_SELECTIVE_SCHEMA(

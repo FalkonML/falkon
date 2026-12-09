@@ -3,17 +3,116 @@ import torch.cuda
 from .helpers import sizeof_dtype
 from .tensor_helpers import is_contig, is_contig_vec, is_f_contig
 
-if torch.cuda.is_available():
-    from falkon.c_ext import (
-        cublas_2d_copy_to_dev,
-        cublas_2d_copy_to_dev_async,
-        cublas_2d_copy_to_host,
-        cublas_2d_copy_to_host_async,
-        cuda_1d_copy,
-        cuda_1d_copy_async,
-        cuda_2d_copy,
-        cuda_2d_copy_async,
+try:
+    from cuda.bindings import runtime as cudart
+except ImportError:
+    try:
+        from cuda import cudart  # cuda-python < 12.6
+    except ImportError:
+        cudart = None
+
+
+def _check(res, fn_name: str):
+    err = res[0]
+    if err != cudart.cudaError_t.cudaSuccess:
+        raise RuntimeError(f"{fn_name} failed with {err}")
+
+
+def _get_cudart():
+    if cudart is None:
+        raise ImportError("CUDA runtime bindings not found. Please install the `cuda-bindings` package.")
+    return cudart
+
+
+def _current_stream_handle() -> int:
+    return torch.cuda.current_stream().cuda_stream
+
+
+def cuda_1d_copy(src_tensor, dest_tensor, count):
+    rt = _get_cudart()
+    _check(
+        rt.cudaMemcpy(dest_tensor.data_ptr(), src_tensor.data_ptr(), count, rt.cudaMemcpyKind.cudaMemcpyDefault),
+        "cudaMemcpy",
     )
+
+
+def cuda_1d_copy_async(src_tensor, dest_tensor, count):
+    rt = _get_cudart()
+    _check(
+        rt.cudaMemcpyAsync(
+            dest_tensor.data_ptr(),
+            src_tensor.data_ptr(),
+            count,
+            rt.cudaMemcpyKind.cudaMemcpyDefault,
+            _current_stream_handle(),
+        ),
+        "cudaMemcpyAsync",
+    )
+
+
+def cuda_2d_copy(src_tensor, src_pitch, dest_tensor, dest_pitch, width, height):
+    rt = _get_cudart()
+    _check(
+        rt.cudaMemcpy2D(
+            dest_tensor.data_ptr(),
+            dest_pitch,
+            src_tensor.data_ptr(),
+            src_pitch,
+            width,
+            height,
+            rt.cudaMemcpyKind.cudaMemcpyDefault,
+        ),
+        "cudaMemcpy2D",
+    )
+
+
+def cuda_2d_copy_async(src_tensor, src_pitch, dest_tensor, dest_pitch, width, height):
+    rt = _get_cudart()
+    _check(
+        rt.cudaMemcpy2DAsync(
+            dest_tensor.data_ptr(),
+            dest_pitch,
+            src_tensor.data_ptr(),
+            src_pitch,
+            width,
+            height,
+            rt.cudaMemcpyKind.cudaMemcpyDefault,
+            _current_stream_handle(),
+        ),
+        "cudaMemcpy2DAsync",
+    )
+
+
+# The former cuBLAS-based copies (cublas{Set,Get}Matrix[Async]) copy a column-major
+# `rows x cols` matrix with leading dimensions `ld_src`, `ld_dest` (in elements).
+# This is a 2D memcpy where each column is a "row" of the copy: pitch = ld * elem_size,
+# width = rows * elem_size, height = cols.
+def _cublas_like_2d_copy(rows, cols, elem_size, src, ld_src, dest, ld_dest, non_blocking):
+    fn = cuda_2d_copy_async if non_blocking else cuda_2d_copy
+    fn(
+        src_tensor=src,
+        src_pitch=ld_src * elem_size,
+        dest_tensor=dest,
+        dest_pitch=ld_dest * elem_size,
+        width=rows * elem_size,
+        height=cols,
+    )
+
+
+def cublas_2d_copy_to_dev(rows, cols, elem_size, host_tensor, lda, dev_tensor, ldb):
+    _cublas_like_2d_copy(rows, cols, elem_size, host_tensor, lda, dev_tensor, ldb, non_blocking=False)
+
+
+def cublas_2d_copy_to_dev_async(rows, cols, elem_size, host_tensor, lda, dev_tensor, ldb):
+    _cublas_like_2d_copy(rows, cols, elem_size, host_tensor, lda, dev_tensor, ldb, non_blocking=True)
+
+
+def cublas_2d_copy_to_host(rows, cols, elem_size, dev_tensor, lda, host_tensor, ldb):
+    _cublas_like_2d_copy(rows, cols, elem_size, dev_tensor, lda, host_tensor, ldb, non_blocking=False)
+
+
+def cublas_2d_copy_to_host_async(rows, cols, elem_size, dev_tensor, lda, host_tensor, ldb):
+    _cublas_like_2d_copy(rows, cols, elem_size, dev_tensor, lda, host_tensor, ldb, non_blocking=True)
 
 
 def check_copy(origin, dest, check_dtypes=True):
@@ -99,6 +198,7 @@ def copy_to_host(rows, cols, D, Di, Dj, H, Hi, Hj, non_blocking=False):
             )
 
     if H.dtype != D.dtype:
+        assert H_narrow_final is not None
         H_narrow_final.copy_(H_narrow)  # Blocking copy since it's H->H.
 
 

@@ -10,5 +10,3 @@
 #include "spspmm.h"
 #include "square_norm.h"
 #include "vec_mul_triang.h"
-#include "cuda/parallel_potrf.h"
-#include "potrf.h"

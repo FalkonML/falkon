@@ -4,38 +4,6 @@
 
 namespace falkon {
 namespace ops {
-void cublas_2d_copy_to_dev_async (
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& host_tensor,
-        const int64_t lda,
-        at::Tensor& dev_tensor,
-        const int64_t ldb);
-void cublas_2d_copy_to_dev (
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& host_tensor,
-        const int64_t lda,
-        at::Tensor& dev_tensor,
-        const int64_t ldb);
-void cublas_2d_copy_to_host_async(
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& dev_tensor,
-        const int64_t lda,
-        at::Tensor& host_tensor,
-        const int64_t ldb);
-void cublas_2d_copy_to_host(
-        const int64_t rows,
-        const int64_t cols,
-        const int64_t elemSize,
-        const at::Tensor& dev_tensor,
-        const int64_t lda,
-        at::Tensor& host_tensor,
-        const int64_t ldb);
 void cublas_trsm(
         const at::Tensor& A,
         at::Tensor& B,
