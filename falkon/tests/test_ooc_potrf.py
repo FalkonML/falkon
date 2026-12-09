@@ -143,7 +143,7 @@ class TestOutOfCorePyTest:
     basic_options = FalkonOptions(debug=True, chol_placement="ooc")
 
     def test_start_cuda_fail(self, dtype, overwrite):
-        with pytest.raises(ValueError, match="Cannot run out-of-core POTRF on CUDA"):
+        with pytest.warns(UserWarning, match="Cannot run out of core Cholesky on matrix on device 'cuda:"):
             run_potrf_test(
                 make_problem(n=1000, dtype=dtype, order="F", upper=False),
                 upper=False,
