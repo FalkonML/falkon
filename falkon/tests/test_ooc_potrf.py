@@ -4,7 +4,6 @@ import random
 
 import numpy as np
 import pytest
-import scipy.linalg.lapack as scll
 import torch
 
 from falkon.mmv_ops.utils import get_cublas_extra_mem
@@ -14,7 +13,7 @@ from falkon.tests.gen_random import gen_random_pd
 from falkon.utils import decide_cuda
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.tensor_helpers import move_tensor
-from falkon.ooc_ops.parallel_potrf import _ROLES, MeasuredHardware, _block_owners, _potrf_schedule, gpu_cholesky, ic_potrf, ooc_potrf, timed_block_sizes
+from falkon.ooc_ops.ooc_potrf import _ROLES, MeasuredHardware, _block_owners, _potrf_schedule, gpu_cholesky, ic_potrf, ooc_potrf, timed_block_sizes
 
 
 TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
@@ -200,6 +199,7 @@ class TestOutOfCorePyTest:
         opt = dataclasses.replace(self.basic_options, max_gpu_mem=budget)
         A, chol_ref, other_tri = make_problem(n=n, dtype=dtype, order=order, upper=upper)
         A = A.pin_memory()
+        # 1. Not enough extra mem causes failure (means we're at the limit)
         with pytest.raises(MemoryError):
             extra_too_low = get_cublas_extra_mem(None, 2) - 2 * 2**20
             run_potrf_test(
@@ -211,6 +211,9 @@ class TestOutOfCorePyTest:
                 opt=opt,
                 extra_mem=extra_too_low
             )
+        # 2. Correct extra mem passes
+        A, chol_ref, other_tri = make_problem(n=n, dtype=dtype, order=order, upper=upper)
+        A = A.pin_memory()
         run_potrf_test(
             (A, chol_ref, other_tri),
             upper=upper,
@@ -340,8 +343,8 @@ class TestSimulatedOOCScheduler:
         A[37, 37] = -1e4  # leading minors up to order 37 stay positive definite
         with pytest.raises(RuntimeError, match="leading minor of order 38 is not positive definite"):
             _potrf_schedule(
-                A, 
-                [20, 20, 20], 
+                A,
+                [20, 20, 20],
                 SimRuntime(2, seed=0),  # type: ignore
                 work_slots=2,
             )
@@ -358,8 +361,8 @@ class TestSimulatedOOCScheduler:
             A, chol_ref, other_tri = make_problem(100, seed=seed)
             try:
                 _potrf_schedule(
-                    A, 
-                    [17, 17, 17, 17, 16, 16], 
+                    A,
+                    [17, 17, 17, 17, 16, 16],
                     NoWaitRuntime(2, seed=seed),  # type: ignore
                     2
                 )
