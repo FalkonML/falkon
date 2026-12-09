@@ -384,7 +384,7 @@ def dispatch_potrf(
         return max(gpu_info, key=lambda g: g.actual_free_mem).Id # type: ignore
     # 2. OOC tile size
     # Max OOC block size: each GPU holds 2 full columns, `work_slots` work tiles and 2 scratch tiles.
-    max_block_size = int(solve_quad(a=work_slots + 2, b=2 * n, c=avail_mem))
+    max_block_size = int(solve_quad(a=work_slots + 2, b=2 * n, c=-avail_mem))
     if max_block_size < 1:
         raise RuntimeError(
             f"Cannot run parallel POTRF with minimum "
@@ -392,7 +392,7 @@ def dispatch_potrf(
         )
     if measure_hardware:
         hardware = measure_potrf_hardware(
-            torch.cuda.device_count(), dtype=dtype, size=min(4096, max_block_size)
+            tuple(range(torch.cuda.device_count())), dtype=dtype, size=min(4096, max_block_size)
         )
         return timed_block_sizes(
             n, num_devices, dtype, max_block_size, hardware, work_slots
@@ -724,11 +724,10 @@ def gpu_cholesky(
     gpu_info = [v for k, v in get_device_info(opt).items() if k >= 0]
     for g in gpu_info:
         slack = 0.95
-        g.actual_free_mem = min(  # type: ignore
-            0, 
+        g.actual_free_mem = max(0, min(  # type: ignore
             (g.free_memory - 300 * 2**20) * slack, 
             opt.max_gpu_mem * slack
-        )
+        ))
 
     # Decide which version of the algo we run: can be in-core or parallel.
     dispatch_out = dispatch_potrf(
