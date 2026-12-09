@@ -36,8 +36,9 @@ Examples
 --------
     # block size sweep, all modes, 1 GPU
     python falkon/tests/benchmark_ooc_lauum.py --n 10000 20000 40000 --gpus 1
-    # out-of-core on 1 and 2 GPUs, a few block sizes
-    python falkon/tests/benchmark_ooc_lauum.py --n 60000 --modes pinned --gpus 1 2 --block-size auto 4096 10000
+    # out-of-core on 1 and 2 GPUs, a few block sizes, with and without double buffering
+    python falkon/tests/benchmark_ooc_lauum.py --n 60000 --modes pinned --gpus 1 2 --block-size auto 4096 10000 \\
+        --double-buffer on off
     # profile one configuration
     python falkon/tests/benchmark_ooc_lauum.py --profile prof/ --n 40000 --modes pinned --order C --block-size auto
 """
@@ -186,20 +187,33 @@ def block_size_override(block_size, record: dict):
         record.update(max_block_size=max_block_size, block_sizes=bs)
         return bs
 
+    orig_par_lauum = ooc_lauum.par_lauum_lower
+
+    def recording_par_lauum(*args, **kwargs):
+        record["double_buffer_used"] = kwargs.get("double_buffer")
+        return orig_par_lauum(*args, **kwargs)
+
     ooc_lauum.calc_block_sizes3 = patched
+    ooc_lauum.par_lauum_lower = recording_par_lauum
     try:
         yield
     finally:
         ooc_lauum.calc_block_sizes3 = orig
+        ooc_lauum.par_lauum_lower = orig_par_lauum
 
 
-def make_runner(mode, devices, block_size, write_opposite, max_gpu_mem, record):
+DOUBLE_BUFFER = {"auto": None, "on": True, "off": False}
+
+
+def make_runner(mode, devices, block_size, write_opposite, max_gpu_mem, record, double_buffer="auto"):
     """A function of the input matrix running one LAUUM in the given mode."""
 
     def run_lauum(A):
         gpu_info = gpu_info_for([A.device.index] if A.is_cuda else devices, max_gpu_mem)
         with block_size_override(block_size, record):
-            ooc_lauum._parallel_lauum_runner(A, write_opposite=write_opposite, gpu_info=gpu_info)
+            ooc_lauum._parallel_lauum_runner(
+                A, write_opposite=write_opposite, gpu_info=gpu_info, double_buffer=DOUBLE_BUFFER[double_buffer]
+            )
 
     if mode in ("incore", "pinned"):
         return run_lauum
@@ -300,6 +314,8 @@ def print_row(row):
         status += f"  (lauum_cuda alone {row['kernel_time']:.3f}s, {row['n'] ** 3 / 3 / row['kernel_time'] / 1e12:.2f} TFLOP/s)"
     blocks = row.get("block_sizes")
     bdesc = f"k={len(blocks):3d} bs={max(blocks):6d} cap={row['max_block_size']:7d}" if blocks else " " * 26
+    if row.get("double_buffer_used") is not None:
+        bdesc += f" buffers={2 if row['double_buffer_used'] else 1}({row['double_buffer']})"
     print(
         f"n={row['n']:6d} {row['dtype']} {row['order']} {row['mode']:7s} gpus={row['gpus']} "
         f"req={str(row['block_size']):>5s} {bdesc}  {status}",
@@ -375,9 +391,10 @@ def run_problem(args, n, dtype_name, order, results):
 
     def configs(mode):
         if mode in NO_BLOCKS_MODES:
-            return [(1, "-")]
+            return [(1, "-", "auto")]
         gpus = [1] if mode in SINGLE_GPU_MODES else args.gpus
-        return list(itertools.product(gpus, block_sizes))
+        double_buffer = args.double_buffer if mode == "pinned" else ["auto"]  # in core it has no effect
+        return list(itertools.product(gpus, block_sizes, double_buffer))
 
     for mode in args.modes:
         if mode == "kernel" and n > KERNEL_MAX_N:
@@ -393,10 +410,12 @@ def run_problem(args, n, dtype_name, order, results):
         checker = None
         if not args.no_check and mode != "ref-mm":
             checker = Checker(A, args.write_opposite, args.probes, args.chunk, args.seed + 1)
-        for G, bs in configs(mode):
+        for G, bs, db in configs(mode):
             record = {}
-            fn = make_runner(mode, list(range(G)), bs, args.write_opposite, max_gpu_mem, record)
-            row = dict(kind="run", n=n, dtype=dtype_name, order=order, mode=mode, gpus=G, block_size=bs)
+            fn = make_runner(mode, list(range(G)), bs, args.write_opposite, max_gpu_mem, record, db)
+            row = dict(
+                kind="run", n=n, dtype=dtype_name, order=order, mode=mode, gpus=G, block_size=bs, double_buffer=db
+            )
             measure(args, A, fn, checker, row)
             row.update(record)
             results.append(row)
@@ -421,7 +440,9 @@ def print_summary(results):
             line = f"  {mode:7s} gpus={G}: best {best['best']:8.3f}s ({best['tflops']:6.2f} TFLOP/s)"
             if "block_sizes" in best:
                 line += f" with k={len(best['block_sizes'])} bs={max(best['block_sizes'])}"
-            auto = [r for r in mrows if r["block_size"] == "auto"]
+            if best.get("double_buffer_used") is not None:
+                line += f" buffers={2 if best['double_buffer_used'] else 1}"
+            auto = [r for r in mrows if r["block_size"] == "auto" and r["double_buffer"] == "auto"]
             if auto and auto[0] is not best:
                 a = auto[0]
                 line += f" | auto {a['best']:8.3f}s, bs={max(a['block_sizes'])} ({a['best'] / best['best']:.2f}x the best)"
@@ -518,8 +539,9 @@ def print_trace_summary(trace_path: str) -> None:
 def profile_run(args):
     from torch.profiler import ProfilerActivity, profile
 
-    n, dtype_name, order, mode, G, bs = (
-        args.n[0], args.dtype[0], args.order[0], args.modes[0], args.gpus[0], args.block_size[0]
+    n, dtype_name, order, mode, G, bs, db = (
+        args.n[0], args.dtype[0], args.order[0], args.modes[0], args.gpus[0], args.block_size[0],
+        args.double_buffer[0],
     )
     if mode in SINGLE_GPU_MODES:
         G = 1
@@ -534,7 +556,7 @@ def profile_run(args):
         A, args.write_opposite, args.probes, args.chunk, args.seed + 1
     )
     record = {}
-    fn = make_runner(mode, list(range(G)), bs, args.write_opposite, max_gpu_mem, record)
+    fn = make_runner(mode, list(range(G)), bs, args.write_opposite, max_gpu_mem, record, db)
 
     def timed():
         fill(A, args.seed)
@@ -557,13 +579,15 @@ def profile_run(args):
         fn(A)
         sync_all()
         elapsed_prof = time.perf_counter() - t0
-    stem = os.path.join(args.profile, f"lauum_n{n}_{dtype_name}_{order}_{mode}_{G}gpu_bs{bs}")
+    stem = os.path.join(args.profile, f"lauum_n{n}_{dtype_name}_{order}_{mode}_{G}gpu_bs{bs}_db{db}")
     prof.export_chrome_trace(f"{stem}_trace.json")
 
     blocks = record.get("block_sizes")
-    print(f"n={n} {dtype_name} order={order} mode={mode} gpus={G} block size requested={bs}")
+    print(f"n={n} {dtype_name} order={order} mode={mode} gpus={G} block size requested={bs} double buffer={db}")
     if blocks:
         print(f"memory cap on the block size {record['max_block_size']}, blocks used ({len(blocks)}): {blocks}")
+    if record.get("double_buffer_used") is not None:
+        print(f"column buffers per GPU: {2 if record['double_buffer_used'] else 1} each for columns b and r")
     print(
         f"{elapsed:.3f}s ({n**3 / 3 / elapsed / 1e12:.2f} TFLOP/s), {elapsed_prof:.3f}s under the profiler",
         end="",
@@ -607,6 +631,13 @@ def main():
         help="preferred block sizes, or 'auto' for the runner's choice; sizes above n are skipped",
     )
     p.add_argument(
+        "--double-buffer",
+        nargs="+",
+        choices=list(DOUBLE_BUFFER),
+        default=["auto"],
+        help="pinned mode: two GPU buffers per column so loads overlap computation; auto: unless it shrinks blocks",
+    )
+    p.add_argument(
         "--no-write-opposite",
         dest="write_opposite",
         action="store_false",
@@ -628,7 +659,11 @@ def main():
         p.error(f"Asked for {max(args.gpus)} GPUs, found {torch.cuda.device_count()}.")
 
     if args.profile:
-        multi = [k for k in ("n", "dtype", "order", "modes", "gpus", "block_size") if len(getattr(args, k)) > 1]
+        multi = [
+            k
+            for k in ("n", "dtype", "order", "modes", "gpus", "block_size", "double_buffer")
+            if len(getattr(args, k)) > 1
+        ]
         if multi:
             p.error(f"--profile runs a single configuration: give one value for {', '.join(multi)}.")
         profile_run(args)

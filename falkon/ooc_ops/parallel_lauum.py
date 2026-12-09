@@ -3,7 +3,7 @@
 import collections
 import functools
 import itertools
-from typing import Sequence
+from typing import List, Sequence
 
 import torch
 
@@ -135,20 +135,43 @@ def _fortran_tile(flat: torch.Tensor, rows: int, cols: int) -> torch.Tensor:
 # ---------------------------------------------------------------------------------------------------------------
 
 
+class _ColumnBuffers:
+    """Buffers of ``n * mbs`` elements used in turn, each with the events after which it may be overwritten.
+
+    With two buffers, the next load goes to the buffer the current computation is not using, and overlaps it.
+    """
+
+    def __init__(self, rt, dev: int, count: int, numel: int, dtype: torch.dtype):
+        self.bufs = [rt.alloc(dev, numel, dtype) for _ in range(count)]
+        self.free: List[list] = [[] for _ in range(count)]
+        self.next = 0
+
+    def take(self):
+        """The next buffer, and the events to wait for before overwriting it."""
+        i = self.next
+        self.next = (i + 1) % len(self.bufs)
+        return i, self.bufs[i], self.free[i]
+
+    def release(self, i: int, events: list) -> None:
+        self.free[i] = events
+
+
 class _LauumGPUState:
     """Per-GPU buffers, and the events after which each may be overwritten."""
 
-    def __init__(self, rt: _CudaRuntime, dev: int, n: int, mbs: int, dtype: torch.dtype, in_core: bool, scratch: bool):
+    def __init__(
+        self, rt, dev: int, n: int, mbs: int, dtype: torch.dtype, in_core: bool, scratch: bool, double_buffer: bool
+    ):
         self.dev = dev
         self.streams = rt.streams(dev)
-        self.col_b = rt.alloc(dev, n * mbs, dtype)
-        self.col_r = None if in_core else rt.alloc(dev, n * mbs, dtype)  # in-core, column r is read from A
+        # In core, column r is read from A, and loads of column b are fast device copies: one buffer is enough.
+        count = 2 if double_buffer and not in_core else 1
+        self.col_b = _ColumnBuffers(rt, dev, count, n * mbs, dtype)
+        self.col_r = None if in_core else _ColumnBuffers(rt, dev, count, n * mbs, dtype)
         self.syrk = _fortran_tile(rt.alloc(dev, mbs * mbs, dtype), mbs, mbs)
         self.diag = _fortran_tile(rt.alloc(dev, mbs * mbs, dtype), mbs, mbs)
         # Tiles stored transposed into a host matrix are reordered here first (to A's memory order).
         self.scratch = rt.alloc(dev, mbs * mbs, dtype) if scratch else None
-        self.col_b_free: list = []
-        self.col_r_free = None
         self.diag_free = None
 
     def s(self, role: str):
@@ -156,7 +179,9 @@ class _LauumGPUState:
 
 
 @torch.no_grad()
-def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_opposite: bool, in_core: bool) -> None:
+def _lauum_schedule(
+    A: torch.Tensor, block_sizes: Sequence[int], rt, write_opposite: bool, in_core: bool, double_buffer: bool = True
+) -> None:
     """
     Algorithm
     ---------
@@ -175,7 +200,9 @@ def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_oppos
     -----------
     As in ``ooc_potrf._potrf_schedule``: a single thread enqueues all the work, and dependencies between streams and
     GPUs are CUDA events. Per GPU: loads on ``h2d_bulk``, TRMM / GEMM / SYRK on ``bulk``, the diagonal LAUUM on
-    ``crit`` (it runs alongside the SYRK), stores on ``d2h_bulk``. The one dependency between GPUs: a store into
+    ``crit`` (it runs alongside the SYRK), stores on ``d2h_bulk``. With ``double_buffer``, columns b and r each have
+    two GPU buffers used in turn, so that the loads of the next column r and of the next step's column b overlap the
+    current computation (out of core). The one dependency between GPUs: a store into
     column j of A waits for every read of column j enqueued before it (``reads[j]``). Columns are read at the
     steps up to j and written at step j, so this orders every write after the reads of the old values; the strict
     upper triangle, where ``write_opposite`` puts the off-diagonal tiles, is never read.
@@ -184,11 +211,14 @@ def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_oppos
     G = min(rt.num_devices, nb)
     starts = [0, *itertools.accumulate(block_sizes)]
     n, mbs = starts[-1], max(block_sizes)
-    order = FLAUUMOps if is_f_contig(A) else CLAUUMOps
+    order_ops = FLAUUMOps if is_f_contig(A) else CLAUUMOps
     owner = [b % G for b in range(nb)]
     rows = [[b for b in range(nb) if owner[b] == d] for d in range(G)]
     devs = [
-        _LauumGPUState(rt, d, n, mbs, A.dtype, in_core, scratch=write_opposite and not in_core) for d in range(G)
+        _LauumGPUState(
+            rt, d, n, mbs, A.dtype, in_core, scratch=write_opposite and not in_core, double_buffer=double_buffer
+        )
+        for d in range(G)
     ]
     reads = collections.defaultdict(list)  # column j -> events after which reads of column j of A are done
 
@@ -221,7 +251,8 @@ def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_oppos
             rt.launch(dev.dev, dev.s("d2h_bulk"), lambda: dst.copy_(src))
         else:
             if reorder:  # reorder on the GPU, then copy. The stream orders the uses of the scratch buffer.
-                scratch = order.tile(dev.scratch, *dst.shape)
+                scratch = order_ops.tile(dev.scratch, *dst.shape)
+                # strided copy kernel
                 rt.launch(dev.dev, dev.s("d2h_bulk"), functools.partial(scratch.copy_, src))
                 rt.copy(dev.dev, dev.s("d2h_bulk"), dst, scratch)
             else:
@@ -233,21 +264,21 @@ def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_oppos
         D, T = cb[:lb], dev.diag[:lb, :lb]
         # T is stored into A[b, b] as is, or transposed, so that the triangle the kernels write lands on the output
         # triangle. Its other triangle is first set so that the store writes back A's values there.
-        transposed = order.result_upper != write_opposite
+        transposed = order_ops.result_upper != write_opposite
 
         def lauum():
             T.copy_(D.mT if transposed else D)
-            order.lauum(D, T)
+            order_ops.lauum(D, T)
 
         ev = compute(dev, "crit", lauum, cb_ready, dev.diag_free)
         if starts[b + 1] < n:
             S = dev.syrk[:lb, :lb]  # its other triangle stays zero: zeroed at the start, never written
-            compute(dev, "bulk", lambda: order.syrk(cb[lb:], S), cb_ready)
+            compute(dev, "bulk", lambda: order_ops.syrk(cb[lb:], S), cb_ready)
             ev = compute(dev, "bulk", lambda: T.add_(S), ev)
         # T is column-major in both orders (the kernels write it so), hence T.mT is row-major.
         src_col_major = not transposed
         dev.diag_free = store(
-            dev, blk(b, b), T.mT if transposed else T, [ev, *reads[b]], reorder=src_col_major != order.col_major
+            dev, blk(b, b), T.mT if transposed else T, [ev, *reads[b]], reorder=src_col_major != order_ops.col_major
         )
 
     def off_diagonal(dev, b, r, cb, cb_start, cb_ready):
@@ -256,14 +287,16 @@ def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_oppos
         if in_core:
             cr, cr_ready = col_r, None
         else:
-            cr = order.buf(dev.col_r, n - r0, m, n, mbs)
-            cr_ready = load(dev, cr, col_r, [dev.col_r_free])
+            slot, flat, free = dev.col_r.take()
+            cr = order_ops.buf(flat, n - r0, m, n, mbs)
+            cr_ready = load(dev, cr, col_r, free)
             reads[r].append(cr_ready)
         ccb = cb[r0 - cb_start :]  # rows of column b from block-row r down
-        ev = compute(dev, "bulk", lambda: order.trmm_gemm(cr, ccb, m), cb_ready, cr_ready)
-        dev.col_r_free = ev
+        ev = compute(dev, "bulk", lambda: order_ops.trmm_gemm(cr, ccb, m), cb_ready, cr_ready)
         if in_core:
             reads[r].append(ev)
+        else:
+            dev.col_r.release(slot, [ev])
         if write_opposite:  # strict upper triangle: nobody reads it
             store(dev, blk(b, r), ccb[:m].mT, [ev], reorder=True)
         else:
@@ -281,23 +314,29 @@ def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_oppos
             if not mine:
                 continue
             cb_start = starts[mine[0]]
-            cb = order.buf(dev.col_b, n - cb_start, block_sizes[b], n, mbs)
-            cb_ready = load(dev, cb, A[cb_start:, starts[b] : starts[b + 1]], dev.col_b_free)
+            slot, flat, free = dev.col_b.take()
+            cb = order_ops.buf(flat, n - cb_start, block_sizes[b], n, mbs)
+            cb_ready = load(dev, cb, A[cb_start:, starts[b] : starts[b + 1]], free)
             reads[b].append(cb_ready)
-            steps.append((dev, mine, cb, cb_start, cb_ready))
+            steps.append((dev, mine, slot, cb, cb_start, cb_ready))
         # 2. Tiles (r, b) of the GPU's block-rows. The diagonal one first: its SYRK reads rows of column b that the
         #    other tiles overwrite.
-        for dev, mine, cb, cb_start, cb_ready in steps:
+        for dev, mine, slot, cb, cb_start, cb_ready in steps:
             for r in mine:
                 if r == b:
                     diagonal(dev, b, cb, cb_ready)
                 else:
                     off_diagonal(dev, b, r, cb, cb_start, cb_ready)
-            dev.col_b_free = [rt.record(dev.s(role)) for role in ("bulk", "crit", "d2h_bulk")]
+            # Column b's buffer is free once this step's computations and stores (which read it) are done.
+            dev.col_b.release(slot, [rt.record(dev.s(role)) for role in ("bulk", "crit", "d2h_bulk")])
 
 
 def par_lauum_lower(
-    A: torch.Tensor, block_sizes: Sequence[int], devices: Sequence[int], write_opposite: bool
+    A: torch.Tensor,
+    block_sizes: Sequence[int],
+    devices: Sequence[int],
+    write_opposite: bool,
+    double_buffer: bool = True,
 ) -> torch.Tensor:
     """In-place ``L^T L`` for the lower triangle ``L`` of A, on one or more GPUs.
 
@@ -307,14 +346,16 @@ def par_lauum_lower(
         Square C- or F-contiguous matrix, on the host (preferably pinned, so that copies overlap computation) or on a
         GPU (then ``devices`` must be that GPU only).
     block_sizes
-        Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Each GPU needs two buffers of
-        ``n * max(block_sizes)`` elements (one in core) and two tiles of ``max(block_sizes) ** 2`` elements, plus
-        one more tile out of core with ``write_opposite``.
+        Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Each GPU needs buffers of
+        ``n * max(block_sizes)`` elements: 2 out of core (4 with ``double_buffer``), 1 in core; and two tiles of
+        ``max(block_sizes) ** 2`` elements, plus one more out of core with ``write_opposite``.
     devices
         CUDA device indices. Block-rows are dealt to them round robin.
     write_opposite
         Write the result to the upper triangle and keep the strict lower triangle, instead of overwriting the
         lower triangle.
+    double_buffer
+        Out of core, two buffers for each column of tiles, so that loads overlap computation. No effect in core.
     """
     n = A.shape[0]
     if A.dim() != 2 or A.shape[1] != n:
@@ -328,7 +369,7 @@ def par_lauum_lower(
 
     rt = _CudaRuntime(devices)
     try:
-        _lauum_schedule(A, block_sizes, rt, write_opposite, in_core=A.is_cuda)
+        _lauum_schedule(A, block_sizes, rt, write_opposite, in_core=A.is_cuda, double_buffer=double_buffer)
     finally:
         rt.finish()  # also on errors: queued work may still use the GPU buffers
     return A

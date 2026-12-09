@@ -1,11 +1,10 @@
-import math
 from typing import Optional
 
 import torch
 
 from falkon.options import FalkonOptions
 from falkon.utils import devices
-from falkon.utils.helpers import sizeof_dtype
+from falkon.utils.helpers import sizeof_dtype, solve_quad
 from falkon.utils.stream_utils import sync_current_stream
 from falkon.utils.tensor_helpers import copy_same_stride, is_contig, is_f_contig
 
@@ -15,7 +14,12 @@ from .parallel_lauum import par_lauum_lower
 __all__ = ("gpu_lauum",)
 
 
-def _parallel_lauum_runner(A, write_opposite: bool, gpu_info):
+def _parallel_lauum_runner(A, write_opposite: bool, gpu_info, double_buffer: Optional[bool] = None):
+    """Chooses the block sizes and runs ``par_lauum_lower``.
+
+    ``double_buffer`` (out of core only): two GPU buffers per column of tiles, so that loads overlap computation. It
+    doubles the memory for columns; ``None`` uses it unless that makes the blocks smaller.
+    """
     if not (is_f_contig(A) or is_contig(A)):
         raise NotImplementedError("Parallel LAUUM is only implemented for contiguous matrices")
 
@@ -25,35 +29,41 @@ def _parallel_lauum_runner(A, write_opposite: bool, gpu_info):
     if A.is_cuda:  # In-core
         sync_current_stream(A.device)
         gpu_info = [g for g in gpu_info if g.Id == A.device.index]
-        avail_ram = gpu_info[0].actual_free_mem / dts
-        # The GPU holds one column of blocks (column r is read from A) and two blocks: 2B^2 + NB <= M.
-        max_block_size = int(math.floor((-N + math.sqrt(N**2 + 8 * avail_ram)) / 4))
-        if max_block_size < 1:
-            raise RuntimeError(
-                f"Cannot run parallel LAUUM with minimum available memory of {avail_ram * dts / 2**20:.2f}MB"
-            )
-        # All computations on the same device (where data is stored). No multi-GPU support!
-        block_sizes = calc_block_sizes3(max_block_size, 1, N)
-    else:  # Out-of-core
-        avail_ram = min([g.actual_free_mem for g in gpu_info]) / dts
-        # Each GPU should be able to hold in memory 2 block columns
-        # Plus two blocks (=> quadratic equation 2B^2 + 2BN - M <= 0.
-        # An additional block is needed whenever write_opposite is True, due to
-        # copying blocks between matrices with different strides!
-        if write_opposite:
-            max_block_size = int(math.floor((-2 * N + math.sqrt(4 * N**2 + 12 * avail_ram)) / 6))
-        else:
-            max_block_size = int(math.floor((-2 * N + math.sqrt(4 * N**2 + 8 * avail_ram)) / 4))
-        if max_block_size < 1:
-            raise RuntimeError(
-                f"Cannot run parallel LAUUM with minimum available memory of {avail_ram * dts / 2**20:.2f}MB"
-            )
-
-        block_sizes = calc_block_sizes3(max_block_size, len(gpu_info), N)
-
     if len(gpu_info) < 1:
         raise ValueError("Parallel LAUUM can only run when a GPU is available.")
-    par_lauum_lower(A, block_sizes, devices=[g.Id for g in gpu_info], write_opposite=write_opposite)
+    avail_ram = min([g.actual_free_mem for g in gpu_info]) / dts
+
+    def max_block_size(columns: int, tiles: int) -> int:
+        """Largest B with columns * N * B + tiles * B^2 <= avail_ram"""
+        return int(solve_quad(a=tiles, b=columns * N, c=-avail_ram))
+
+    if A.is_cuda:
+        # One column of blocks (column r is read from A) and two blocks. All computations on the device where the
+        # data is stored: no multi-GPU support.
+        caps = {False: max_block_size(columns=1, tiles=2)}
+        double_buffer = False
+    else:
+        # Two columns of blocks (four with double buffering), two blocks, and one more block with write_opposite to
+        # reorder tiles stored transposed.
+        tiles = 3 if write_opposite else 2
+        caps = {False: max_block_size(2, tiles), True: max_block_size(4, tiles)}
+        if double_buffer is None:
+            double_buffer = calc_block_sizes3(caps[True], len(gpu_info), N) == calc_block_sizes3(
+                caps[False], len(gpu_info), N
+            )
+    if caps[double_buffer] < 1:
+        raise RuntimeError(
+            f"Cannot run parallel LAUUM with minimum available memory of {avail_ram * dts / 2**20:.2f}MB"
+        )
+    block_sizes = calc_block_sizes3(caps[double_buffer], len(gpu_info), N)
+
+    par_lauum_lower(
+        A,
+        block_sizes,
+        devices=[g.Id for g in gpu_info],
+        write_opposite=write_opposite,
+        double_buffer=double_buffer,
+    )
     return A
 
 
