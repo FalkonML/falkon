@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import torch
@@ -146,14 +147,12 @@ cpu_preconditioner
     overrides the :attr:`FalkonOptions.use_cpu` option.
     """,
     "chol": """
-chol_force_in_core
-    `default False` - Whether to force in-core execution of the Cholesky decomposition. This will
-    not work with matrices bigger than GPU memory.
-chol_force_ooc
-    `default False` - Whether to force out-of-core (parallel) execution for the POTRF algorithm,
-    even on matrices which fit in-GPU-core.
-chol_par_blk_multiplier
-    `default 2` - Minimum number of tiles per-GPU in the out-of-core, GPU-parallel POTRF algorithm.
+chol_placement
+    `default "auto"` - Can be "auto", "ic", "ooc". Whether to force in-core or out-of-core
+    Cholesky factorizations.
+measure_hw
+    `default True` - Whether to measure accelerator speed before running Cholesky factorization
+    to determine the optimal tile size.
     """,
     "extra": """
     .. _KeOps documentation: https://www.kernel-operations.io/keops/python/api/pytorch/Genred_torch.html?highlight=genred#pykeops.torch.Genred
@@ -278,15 +277,13 @@ class PreconditionerOptions:
 class CholeskyOptions:
     """Options related to the out-of-core POTRF (Cholesky decomposition) operation"""
 
-    chol_force_in_core: bool = False
-    chol_force_ooc: bool = False
-    chol_par_blk_multiplier: int = 2
+    chol_placement: Literal["auto", "ic", "ooc"] = "auto"
+    measure_hw: bool = True
 
     def get_chol_options(self):
         return CholeskyOptions(
-            chol_force_in_core=self.chol_force_in_core,
-            chol_force_ooc=self.chol_force_ooc,
-            chol_par_blk_multiplier=self.chol_par_blk_multiplier,
+            chol_placement=self.chol_placement,
+            measure_hw=self.measure_hw,
         )
 
 

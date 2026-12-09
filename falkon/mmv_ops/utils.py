@@ -39,8 +39,7 @@ def _check_contiguity(*args: Tuple[Optional[torch.Tensor], str]) -> None:
             raise ValueError(f"Tensor '{name}' must be memory contiguous")
 
 
-# Recently? Pytorch addmm and similar (baddbmm) require 8 extra megs of device memory.
-# This *could* be related to a switch to using cublasLt, but more investigation is needed.
+# CuBLAS requires ~8MB of memory per device (pre 9.x compatibility). Post is 32MB?
 CUDA_EXTRA_MM_RAM = 8519680
 
 
