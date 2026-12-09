@@ -50,7 +50,7 @@ from falkon.ooc_ops.parallel_potrf import (
     STREAM_MODES,
     choose_block_sizes,
     measure_potrf_hardware,
-    parallel_potrf,
+    ooc_potrf,
     potrf_max_block_size,
 )
 from falkon.utils.tensor_helpers import create_fortran
@@ -192,7 +192,7 @@ def make_configs(args, n, G, dtype, avail):
             if bpg == "auto":
                 bs, hardware = block_sizes_for(bpg, n, G, dtype, avail, ws)
                 knobs["hardware"] = dataclasses.asdict(hardware)  # type: ignore[arg-type]  # not None with "auto"
-            fn = functools.partial(parallel_potrf, block_sizes=bs, devices=devices, **knobs)
+            fn = functools.partial(ooc_potrf, block_sizes=bs, devices=devices, **knobs)
             label = f"torch blocks/gpu>={bpg} slots={ws} {mode}"
             configs.append((label, fn, bs, dict(impl="torch", blocks_per_gpu=bpg, **knobs)))
     return configs
@@ -346,7 +346,7 @@ def profile_run(args, G):
         f"memory budget {budget * dtype.itemsize / 2**30:.2f}GB per GPU"
     )
     runs = {
-        "torch": functools.partial(parallel_potrf, block_sizes=bs, devices=devices, work_slots=ws, stream_mode=mode)
+        "torch": functools.partial(ooc_potrf, block_sizes=bs, devices=devices, work_slots=ws, stream_mode=mode)
     }
     if not args.no_cpp:
         runs["cpp"] = functools.partial(run_cpp, block_sizes=bs, devices=devices)

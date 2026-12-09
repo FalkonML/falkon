@@ -22,13 +22,13 @@ __all__ = (
 )
 
 
-def solve_quad(a, b, c):
+def solve_quad(a: float | int, b: float | int, c: float | int) -> float:
     if a == 0:
         return float("inf")
     return (-b + math.sqrt(b**2 - 4 * a * c)) / (2 * a)
 
 
-def solve_lin(b, c):
+def solve_lin(b: float | int, c: float | int) -> float:
     return -c / b
 
 
