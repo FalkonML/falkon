@@ -2,7 +2,6 @@ import dataclasses
 from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
-from pyparsing import traceParseAction
 import torch
 
 from falkon.options import BaseOptions

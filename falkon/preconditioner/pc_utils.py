@@ -60,7 +60,7 @@ def lauum_wrapper(A: torch.Tensor, upper: bool, use_cuda: bool, opt: FalkonOptio
 
 def potrf_wrapper(A: torch.Tensor, clean: bool, upper: bool, use_cuda: bool, opt: FalkonOptions) -> torch.Tensor:
     if use_cuda:
-        from falkon.ooc_ops.ooc_potrf import gpu_cholesky
+        from falkon.ooc_ops import gpu_cholesky
 
         return gpu_cholesky(A, upper=upper, clean=clean, overwrite=True, opt=opt)
     else:
