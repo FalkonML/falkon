@@ -46,7 +46,7 @@ import traceback
 import torch
 
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
-from falkon.ooc_ops.parallel_potrf import (
+from falkon.ooc_ops.ooc_potrf import (
     STREAM_MODES,
     choose_block_sizes,
     measure_potrf_hardware,

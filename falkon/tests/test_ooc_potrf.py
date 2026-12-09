@@ -1,6 +1,8 @@
 import collections
 import dataclasses
+import functools
 import random
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -10,7 +12,7 @@ from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import memory_checker
 from falkon.tests.gen_random import gen_random_pd
-from falkon.utils import decide_cuda
+from falkon.utils import decide_cuda, device_copy
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.tensor_helpers import move_tensor
 from falkon.ooc_ops.ooc_potrf import _ROLES, MeasuredHardware, _block_owners, _potrf_schedule, gpu_cholesky, ic_potrf, ooc_potrf, timed_block_sizes
@@ -256,6 +258,29 @@ class _SimEvent:
         self.done = False
 
 
+def _sim_memcpy_1d(src_tensor, dest_tensor, count):
+    numel = count // src_tensor.element_size()
+    dest_tensor.as_strided((numel,), (1,)).copy_(src_tensor.as_strided((numel,), (1,)))
+
+
+def _sim_memcpy_2d(src_tensor, src_pitch, dest_tensor, dest_pitch, width, height):
+    """cudaMemcpy2DAsync on CPU tensors: ``height`` rows of ``width`` bytes, at the given pitches (in bytes)."""
+    es = src_tensor.element_size()
+    assert width % es == 0 and src_pitch % es == 0 and dest_pitch % es == 0
+    assert src_pitch >= width and dest_pitch >= width, "cudaMemcpy2D rejects pitches smaller than the width"
+    shape = (height, width // es)
+    dest_tensor.as_strided(shape, (dest_pitch // es, 1)).copy_(src_tensor.as_strided(shape, (src_pitch // es, 1)))
+
+
+def _sim_copy(dst, src):
+    """The copy ``_CudaRuntime.copy`` makes (the same dispatch to 1D / 2D copies), on CPU tensors."""
+    with (
+        mock.patch.object(device_copy, "cuda_1d_copy_async", _sim_memcpy_1d),
+        mock.patch.object(device_copy, "cuda_2d_copy_async", _sim_memcpy_2d),
+    ):
+        device_copy.copy_to_device(*dst.shape, src, 0, 0, dst, 0, 0, non_blocking=True)
+
+
 class SimRuntime:
     """CPU stand-in for ``_CudaRuntime``.
     Work runs in ``finish``, in a random order allowed by the dependencies.
@@ -287,7 +312,7 @@ class SimRuntime:
             stream.queue.append(("wait", ev))
 
     def copy(self, d, stream, dst, src):
-        stream.queue.append(("run", lambda: dst.copy_(src)))
+        stream.queue.append(("run", functools.partial(_sim_copy, dst, src)))
 
     @staticmethod
     def _runnable(item):

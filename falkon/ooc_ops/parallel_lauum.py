@@ -1,409 +1,334 @@
-import math
-import threading
-from dataclasses import dataclass
-from typing import List
+"""Multi-GPU, out-of-core LAUUM: ``L^T L`` for the lower triangle ``L`` of a C- or F-contiguous matrix."""
 
-import numpy as np
+import collections
+import functools
+import itertools
+from typing import Sequence
+
 import torch
 
-from falkon.c_ext import (
-    cublas_gemm,
-    cublas_syrk,
-    cublas_trmm,
-    lauum_cuda,
-)
-from falkon.utils.device_copy import copy, cublas_2d_copy_to_host_async, cuda_2d_copy_async
-from falkon.utils.helpers import sizeof_dtype
-from falkon.utils.stream_utils import sync_current_stream
-from falkon.utils.tensor_helpers import create_fortran, extract_fortran, extract_same_stride
+from falkon.c_ext import cublas_gemm, cublas_syrk, cublas_trmm, lauum_cuda
+from falkon.utils.tensor_helpers import is_contig, is_f_contig
 
-__all__ = ("par_lauum_c_lower", "par_lauum_f_lower", "BlockAlloc")
+from .ooc_potrf import _CudaRuntime
+
+__all__ = ("par_lauum_lower",)
 
 
-@dataclass(frozen=True, eq=False, repr=True)
-class BlockAlloc:
-    start: int
-    end: int
-    length: int
+# ---------------------------------------------------------------------------------------------------------------
+# Memory orders
+#
+# The schedule works with PyTorch views and indices, which mean the same thing in both orders: the GPU buffers have the
+# memory order of A, so that loads and stores are 2D copies (``_CudaRuntime.copy``). The tile operations call column-major kernels (cuBLAS and
+# ``lauum_cuda``), and these two classes translate them for each order. Rows of a view are A's rows in both.
+# In terms of views, the computations are:
+#   diagonal tile:   R[b, b] = tril(D)^T tril(D) + X^T X,  D = col_b[:lb], X = col_b[lb:]   (LAUUM + SYRK)
+#   tile (r, b):     R[r, b] = tril(Cr)^T Bb + Cr'^T Bb',  Cr = col_r[:m], Cr' = col_r[m:]  (TRMM + GEMM)
+#                    with Bb = col_b rows of block r, Bb' = col_b rows below block r
+# ---------------------------------------------------------------------------------------------------------------
 
 
-def _extract_flat(flat_tn, size, other, offset):
-    struct_tn = extract_same_stride(flat_tn, size=size, other=other, offset=offset)
-    offset += np.prod(struct_tn.shape)
-    return struct_tn, offset
+class FLAUUMOps:
+    """A is column-major: a view ``t`` is the column-major matrix ``t`` with leading dimension ``t.stride(1)``."""
 
+    col_major = True
+    # Triangle of the diagonal tile the LAUUM and SYRK below write, in PyTorch indices.
+    result_upper = False
 
-def par_lauum_f_lower(
-    A: torch.Tensor,
-    block_allocs: List[BlockAlloc],
-    my_rows: List[int],
-    barrier: threading.Barrier,
-    device_id: int,
-    independent_output: bool,
-):
-    N = A.shape[0]
-    is_cuda = A.device.type == "cuda"
+    @staticmethod
+    def buf(flat: torch.Tensor, rows: int, cols: int, n: int, mbs: int) -> torch.Tensor:
+        """column-major (rows x cols) view of a buffer of n * mbs elements, leading dimension n"""
+        return flat[: n * cols].view(cols, n).mT[:rows]
 
-    tc_device = torch.device(f"cuda:{device_id}")
-    s1 = torch.cuda.Stream(device=tc_device)
-    s3 = torch.cuda.Stream(device=tc_device)
+    @staticmethod
+    def tile(flat: torch.Tensor, rows: int, cols: int) -> torch.Tensor:
+        """contiguous column-major (rows x cols) view of a buffer"""
+        return _fortran_tile(flat, rows, cols)
 
-    max_block_size = max(ba.length for ba in block_allocs)
-    my_rows = sorted(my_rows)
-
-    sync_current_stream(tc_device)
-    with torch.cuda.device(tc_device), torch.cuda.stream(s1), torch.inference_mode():
-        # Pre allocate b-col, syrk-out, lauum-out
-        mem_needed = N * max_block_size + 2 * (max_block_size**2)
-        if not is_cuda:
-            # Also pre alloc r-col
-            mem_needed += N * max_block_size
-        f_gpu = torch.empty(size=(mem_needed,), dtype=A.dtype, device=tc_device)
-        f_offset = 0
-        whole_col_b, f_offset = _extract_flat(f_gpu, (N, max_block_size), other=A, offset=f_offset)
-        syrk_out, f_offset = _extract_flat(f_gpu, (max_block_size, max_block_size), other=A, offset=f_offset)
-        lauum_out, f_offset = _extract_flat(f_gpu, (max_block_size, max_block_size), other=A, offset=f_offset)
-        if not is_cuda:
-            temp_bb = create_fortran((max_block_size, max_block_size), A.dtype, "cpu", pin_memory=True)
-            whole_col_r, f_offset = _extract_flat(f_gpu, (N, max_block_size), other=A, offset=f_offset)
-        syrk_out.fill_(0.0)  # Only needed at the start, since SYRK always only touches one triangle.
-
-        for b in range(len(block_allocs)):
-            bb = block_allocs[b]
-            # Load col b.
-            # Instead of loading the whole column only load the last rows
-            # as necessary by inspecting the minimum value in my_rows which is >= b.
-            try:
-                min_row = min([r for r in my_rows if r >= b])
-                b_start = block_allocs[min_row].start
-                col_b = copy(A[b_start:N, bb.start : bb.end], whole_col_b[b_start:, : bb.length], non_blocking=True)
-            except ValueError:
-                pass  # No column here
-            if not independent_output:
-                # wait for copy to device to succeed. After barrier other threads may modify
-                # the part of col_b which we need!
-                s1.synchronize()
-                barrier.wait()
-
-            for r in my_rows:
-                if r == b:
-                    # SYRK on col_b[bb.length:, :] with output into syrk_out[:bb.length, :bb.length]
-                    # C = beta*C + alpha * op(A) @ op(A).T
-                    if b_start + bb.length < N:
-                        cur_syrk_out = syrk_out[: bb.length, : bb.length]
-                        cublas_syrk(
-                            A=col_b[bb.length :, :],
-                            lda=col_b.stride(1),
-                            alpha=1.0,
-                            C=cur_syrk_out,
-                            ldc=syrk_out.stride(1),
-                            beta=0.0,
-                            upper=False,
-                            transpose=True,
-                            n=bb.length,
-                            k=col_b.shape[0] - bb.length,
-                        )
-
-                    with torch.cuda.stream(s3):
-                        if independent_output:
-                            s1.synchronize()  # we need col_b to be loaded
-                        cur_lauum_out = lauum_out[: bb.length, : bb.length]
-                        # Note that col_b[:bb.length, :bb.length] == Abb
-                        if independent_output:
-                            # In the independent output case we need to preserve tril(Abb) instead!
-                            cur_lauum_out.copy_(col_b[: bb.length, : bb.length].T)
-                        else:
-                            # In normal case we need triu(Abb) to be preserved in the upper triangle of lauum_out
-                            cur_lauum_out.copy_(col_b[: bb.length, : bb.length])
-
-                        # LAUUM on col_b[:bb.length, :bb.length], into cur_lauum_out[:bb.length, :bb.length]
-                        # Here the lower-part of cur_lauum_out is over-written
-                        lauum_cuda(
-                            n=bb.length,
-                            A=col_b[: bb.length, : bb.length],
-                            lda=col_b.stride(1),
-                            B=cur_lauum_out,
-                            ldb=max_block_size,
-                            lower=True,
-                        )
-                    s1.wait_stream(s3)  # all subsequent work will need cur_lauum_out
-
-                    # Add outputs of SYRK and LAUUM (only if SYRK was performed)
-                    if b_start + bb.length < N:
-                        cur_lauum_out.add_(cur_syrk_out)
-
-                    # Copy lauum_out into the original matrix, while preserving the other side
-                    # of the triangular matrix. This depends on the `independent_output` flag.
-                    Abb = A[bb.start : bb.end, bb.start : bb.end]
-                    if independent_output:
-                        # cuda and non-cuda cases, since we have different orderings (this will require extra buffer)
-                        Abb.copy_(cur_lauum_out.T)
-                    else:
-                        copy(cur_lauum_out, Abb, non_blocking=True)
-                elif r > b:
-                    br = block_allocs[r]
-
-                    # Load column r. Since r > b this column will be shorter than column b
-                    if is_cuda:  # If col_r is already in GPU no copy needed.
-                        col_r = A[br.start : N, br.start : br.end]
-                    else:
-                        col_r = copy(
-                            A[br.start : N, br.start : br.end],
-                            whole_col_r[: N - br.start, : br.length],
-                            non_blocking=True,
-                        )
-                    # Restrict column b to only the last 'r' rows
-                    ccb = col_b[br.start - b_start :, :]
-
-                    # TRMM on g_r[0:br.length, :] which is triangular (r*r)
-                    #         and cur_g_b[0:br.length, :]
-                    #         output is a r*b matrix stored in the first rows of ccb
-                    # C = alpha * op(A) @ B -- A triangular
-                    cublas_trmm(
-                        A=col_r,
-                        lda=col_r.stride(1),
-                        alpha=1.0,
-                        B=ccb,
-                        ldb=ccb.stride(1),
-                        C=ccb,
-                        ldc=ccb.stride(1),
-                        left=True,
-                        upper=False,
-                        transpose=True,
-                        unitriangular=False,
-                        m=br.length,
-                        n=bb.length,
-                    )
-
-                    # GEMM on g_r[br.length:, :].T and cur_g_b[bb.length:, :]
-                    #         output  is the same r*b matrix as before, outputs need to be summed.
-                    # C = alpha * op(A) @ op(B) + beta * C
-                    if br.end < N:
-                        cublas_gemm(
-                            A=col_r[br.length :, :],
-                            lda=col_r.stride(1),
-                            alpha=1.0,  # A is k * m
-                            B=ccb[br.length :, :],
-                            ldb=ccb.stride(1),  # B is k * n
-                            C=ccb,
-                            ldc=ccb.stride(1),
-                            beta=1.0,  # C is m * n
-                            transa=True,
-                            transb=False,
-                            m=br.length,
-                            n=bb.length,
-                            k=col_r.shape[0] - br.length,
-                        )
-                    # Copy back to A[r, b]
-                    if independent_output:
-                        if is_cuda:
-                            A[bb.start : bb.end, br.start : br.end].copy_(ccb[: br.length, : bb.length].T)
-                        else:
-                            _temp_cpu = copy(
-                                ccb[: br.length, : bb.length], temp_bb[: br.length, : bb.length], non_blocking=True
-                            )
-                            s1.synchronize()  # must wait for data to be onto CPU.
-                            A[bb.start : bb.end, br.start : br.end].copy_(_temp_cpu.T)
-                    else:
-                        copy(ccb[: br.length, : bb.length], A[br.start : br.end, bb.start : bb.end], non_blocking=True)
-            s1.synchronize()
-
-
-def par_lauum_c_lower(
-    A: torch.Tensor,
-    block_allocs: List[BlockAlloc],
-    my_rows: List[int],
-    barrier: threading.Barrier,
-    device_id: int,
-    independent_output: bool,
-):
-    N = A.shape[0]
-    dts = sizeof_dtype(A.dtype)
-    is_cuda = A.device.type == "cuda"
-
-    tc_device = torch.device(f"cuda:{device_id}")
-    s1 = torch.cuda.Stream(device=tc_device)
-    s3 = torch.cuda.Stream(device=tc_device)
-
-    max_block_size = max(ba.length for ba in block_allocs)
-    my_rows = sorted(my_rows)
-
-    sync_current_stream(tc_device)
-    with torch.cuda.device(tc_device), torch.cuda.stream(s1), torch.inference_mode():
-        if not is_cuda:
-            temp_bb = create_fortran((max_block_size, max_block_size), A.dtype, "cpu", pin_memory=True).T
-        # Pre allocate r-col, b-col, syrk-out, lauum-out
-        mem_needed = 2 * N * max_block_size + 2 * (max_block_size**2)
-        f_gpu = torch.empty(size=(mem_needed,), dtype=A.dtype, device=tc_device)
-        whole_col_b = f_gpu[: N * max_block_size]
-        whole_col_r = f_gpu[N * max_block_size : 2 * N * max_block_size]
-        syrk_out = extract_fortran(f_gpu, size=(max_block_size, max_block_size), offset=2 * N * max_block_size)
-        lauum_out = extract_fortran(
-            f_gpu, size=(max_block_size, max_block_size), offset=2 * N * max_block_size + max_block_size**2
+    @staticmethod
+    def syrk(X: torch.Tensor, out: torch.Tensor) -> None:
+        """lower triangle of out <- X^T X"""
+        cublas_syrk(
+            A=X, lda=X.stride(1), alpha=1.0, C=out, ldc=out.stride(1), beta=0.0,
+            upper=False, transpose=True, n=X.shape[1], k=X.shape[0],
         )
-        syrk_out.fill_(0.0)
 
-        for b in range(len(block_allocs)):
-            bb = block_allocs[b]
-            # Load col b.
-            # Instead of loading the whole column only load the last rows
-            # as necessary by inspecting the minimum value in my_rows which is >= b.
-            try:
-                min_row = min([r for r in my_rows if r >= b])
-                b_start = block_allocs[min_row].start
-                cuda_2d_copy_async(
-                    src_tensor=A[b_start, bb.start],
-                    src_pitch=A.shape[1] * dts,
-                    dest_tensor=whole_col_b,
-                    dest_pitch=max_block_size * dts,
-                    width=bb.length * dts,
-                    height=N - b_start,
-                )
-            except ValueError:  # all of `my_rows` are smaller than `b`.
-                pass
-            if not independent_output:
-                # wait for copy to device to succeed. After barrier other threads may modify
-                # the part of col_b which we need!
-                s1.synchronize()
-                barrier.wait()
+    @staticmethod
+    def lauum(D: torch.Tensor, out: torch.Tensor) -> None:
+        """lower triangle of out <- tril(D)^T tril(D)"""
+        lauum_cuda(n=D.shape[0], A=D, lda=D.stride(1), B=out, ldb=out.stride(1), lower=True)
 
-            for r in my_rows:
-                if r < b:
-                    continue
+    @staticmethod
+    def trmm_gemm(cr: torch.Tensor, ccb: torch.Tensor, m: int) -> None:
+        """ccb[:m] <- tril(cr[:m])^T ccb[:m] + cr[m:]^T ccb[m:]"""
+        lb = ccb.shape[1]
+        cublas_trmm(
+            A=cr, lda=cr.stride(1), alpha=1.0, B=ccb, ldb=ccb.stride(1), C=ccb, ldc=ccb.stride(1),
+            left=True, upper=False, transpose=True, unitriangular=False, m=m, n=lb,
+        )
+        if cr.shape[0] > m:
+            cublas_gemm(
+                A=cr[m:], lda=cr.stride(1), alpha=1.0, B=ccb[m:], ldb=ccb.stride(1), C=ccb, ldc=ccb.stride(1),
+                beta=1.0, transa=True, transb=False, m=m, n=lb, k=cr.shape[0] - m,
+            )
+
+
+class CLAUUMOps:
+    """A is row-major: a view ``t`` is the column-major matrix ``t^T`` with leading dimension ``t.stride(0)``.
+
+    So each operation below is the transpose of the one of ``FLAUUMOps``.
+    """
+
+    col_major = False
+    # The column-major kernels see tril(D)^T, an upper triangular matrix: they write the upper triangle.
+    result_upper = True
+
+    @staticmethod
+    def buf(flat: torch.Tensor, rows: int, cols: int, n: int, mbs: int) -> torch.Tensor:
+        """row-major (rows x cols) view of a buffer of n * mbs elements, leading dimension mbs"""
+        return flat[: rows * mbs].view(rows, mbs)[:, :cols]
+
+    @staticmethod
+    def tile(flat: torch.Tensor, rows: int, cols: int) -> torch.Tensor:
+        """contiguous row-major (rows x cols) view of a buffer"""
+        return flat[: rows * cols].view(rows, cols)
+
+    @staticmethod
+    def syrk(X: torch.Tensor, out: torch.Tensor) -> None:
+        """upper triangle of out <- X^T X. Column-major, X is X^T (n x k) and this is X^T (X^T)^T."""
+        cublas_syrk(
+            A=X, lda=X.stride(0), alpha=1.0, C=out, ldc=out.stride(1), beta=0.0,
+            upper=True, transpose=False, n=X.shape[1], k=X.shape[0],
+        )
+
+    @staticmethod
+    def lauum(D: torch.Tensor, out: torch.Tensor) -> None:
+        """upper triangle of out <- tril(D)^T tril(D). Column-major, D is D^T, whose upper triangle U is tril(D)^T,
+        and the upper kernel computes U U^T."""
+        lauum_cuda(n=D.shape[0], A=D, lda=D.stride(0), B=out, ldb=out.stride(1), lower=False)
+
+    @staticmethod
+    def trmm_gemm(cr: torch.Tensor, ccb: torch.Tensor, m: int) -> None:
+        """ccb[:m] <- tril(cr[:m])^T ccb[:m] + cr[m:]^T ccb[m:].
+
+        Column-major the output is ccb[:m]^T (lb x m) <- ccb[:m]^T tril(cr[:m]) + ccb[m:]^T cr[m:], where cr[:m] is
+        seen as its transpose, upper triangular.
+        """
+        lb = ccb.shape[1]
+        cublas_trmm(
+            A=cr, lda=cr.stride(0), alpha=1.0, B=ccb, ldb=ccb.stride(0), C=ccb, ldc=ccb.stride(0),
+            left=False, upper=True, transpose=True, unitriangular=False, m=lb, n=m,
+        )
+        if cr.shape[0] > m:
+            cublas_gemm(
+                A=ccb[m:], lda=ccb.stride(0), alpha=1.0, B=cr[m:], ldb=cr.stride(0), C=ccb, ldc=ccb.stride(0),
+                beta=1.0, transa=False, transb=True, m=lb, n=m, k=cr.shape[0] - m,
+            )
+
+
+def _fortran_tile(flat: torch.Tensor, rows: int, cols: int) -> torch.Tensor:
+    return flat[: rows * cols].view(cols, rows).mT
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Schedule
+# ---------------------------------------------------------------------------------------------------------------
+
+
+class _LauumGPUState:
+    """Per-GPU buffers, and the events after which each may be overwritten."""
+
+    def __init__(self, rt: _CudaRuntime, dev: int, n: int, mbs: int, dtype: torch.dtype, in_core: bool, scratch: bool):
+        self.dev = dev
+        self.streams = rt.streams(dev)
+        self.col_b = rt.alloc(dev, n * mbs, dtype)
+        self.col_r = None if in_core else rt.alloc(dev, n * mbs, dtype)  # in-core, column r is read from A
+        self.syrk = _fortran_tile(rt.alloc(dev, mbs * mbs, dtype), mbs, mbs)
+        self.diag = _fortran_tile(rt.alloc(dev, mbs * mbs, dtype), mbs, mbs)
+        # Tiles stored transposed into a host matrix are reordered here first (to A's memory order).
+        self.scratch = rt.alloc(dev, mbs * mbs, dtype) if scratch else None
+        self.col_b_free: list = []
+        self.col_r_free = None
+        self.diag_free = None
+
+    def s(self, role: str):
+        return self.streams[role]
+
+
+@torch.no_grad()
+def _lauum_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt, write_opposite: bool, in_core: bool) -> None:
+    """
+    Algorithm
+    ---------
+    The output R = L^T L is computed one column of tiles at a time. At step b the owner of each block-row r >= b
+    computes R[r, b] from column b and column r of L (see the module comments), on a copy of column b: the step
+    overwrites column b of A (without ``write_opposite``), which other GPUs may still be reading. Block-rows are
+    dealt to the GPUs round robin. Out of core, column r is loaded for each tile (r, b); in core it is read from A.
+
+    Output
+    ------
+    Without ``write_opposite`` R overwrites the lower triangle of A; with it, R goes to the upper triangle (diagonal
+    included) and the strict lower triangle of A is preserved. Diagonal tiles are written whole: their other
+    triangle is written back unchanged.
+
+    Concurrency
+    -----------
+    As in ``ooc_potrf._potrf_schedule``: a single thread enqueues all the work, and dependencies between streams and
+    GPUs are CUDA events. Per GPU: loads on ``h2d_bulk``, TRMM / GEMM / SYRK on ``bulk``, the diagonal LAUUM on
+    ``crit`` (it runs alongside the SYRK), stores on ``d2h_bulk``. The one dependency between GPUs: a store into
+    column j of A waits for every read of column j enqueued before it (``reads[j]``). Columns are read at the
+    steps up to j and written at step j, so this orders every write after the reads of the old values; the strict
+    upper triangle, where ``write_opposite`` puts the off-diagonal tiles, is never read.
+    """
+    nb = len(block_sizes)
+    G = min(rt.num_devices, nb)
+    starts = [0, *itertools.accumulate(block_sizes)]
+    n, mbs = starts[-1], max(block_sizes)
+    order = FLAUUMOps if is_f_contig(A) else CLAUUMOps
+    owner = [b % G for b in range(nb)]
+    rows = [[b for b in range(nb) if owner[b] == d] for d in range(G)]
+    devs = [
+        _LauumGPUState(rt, d, n, mbs, A.dtype, in_core, scratch=write_opposite and not in_core) for d in range(G)
+    ]
+    reads = collections.defaultdict(list)  # column j -> events after which reads of column j of A are done
+
+    def blk(i, j):
+        return A[starts[i] : starts[i + 1], starts[j] : starts[j + 1]]
+
+    def wait_all(dev, role, events):
+        for ev in events:
+            if ev is not None:
+                rt.wait(dev.dev, dev.s(role), ev)
+
+    def compute(dev, role, fn, *deps):
+        wait_all(dev, role, deps)
+        rt.launch(dev.dev, dev.s(role), fn)
+        return rt.record(dev.s(role))
+
+    def load(dev, dst, src, deps):
+        """dst (a GPU buffer) <- src (in A): both have A's memory order"""
+        wait_all(dev, "h2d_bulk", deps)
+        rt.copy(dev.dev, dev.s("h2d_bulk"), dst, src)
+        return rt.record(dev.s("h2d_bulk"))
+
+    def store(dev, dst, src, deps, reorder: bool):
+        """dst (in A) <- src (on the GPU), on the d2h stream: everything that reuses src's memory waits for it.
+
+        ``reorder``: src does not have A's memory order (it is a transposed view), and a 2D copy cannot write it.
+        """
+        wait_all(dev, "d2h_bulk", deps)
+        if reorder and in_core:  # one strided copy kernel
+            rt.launch(dev.dev, dev.s("d2h_bulk"), lambda: dst.copy_(src))
+        else:
+            if reorder:  # reorder on the GPU, then copy. The stream orders the uses of the scratch buffer.
+                scratch = order.tile(dev.scratch, *dst.shape)
+                rt.launch(dev.dev, dev.s("d2h_bulk"), functools.partial(scratch.copy_, src))
+                rt.copy(dev.dev, dev.s("d2h_bulk"), dst, scratch)
+            else:
+                rt.copy(dev.dev, dev.s("d2h_bulk"), dst, src)
+        return rt.record(dev.s("d2h_bulk"))
+
+    def diagonal(dev, b, cb, cb_ready):
+        lb = block_sizes[b]
+        D, T = cb[:lb], dev.diag[:lb, :lb]
+        # T is stored into A[b, b] as is, or transposed, so that the triangle the kernels write lands on the output
+        # triangle. Its other triangle is first set so that the store writes back A's values there.
+        transposed = order.result_upper != write_opposite
+
+        def lauum():
+            T.copy_(D.mT if transposed else D)
+            order.lauum(D, T)
+
+        ev = compute(dev, "crit", lauum, cb_ready, dev.diag_free)
+        if starts[b + 1] < n:
+            S = dev.syrk[:lb, :lb]  # its other triangle stays zero: zeroed at the start, never written
+            compute(dev, "bulk", lambda: order.syrk(cb[lb:], S), cb_ready)
+            ev = compute(dev, "bulk", lambda: T.add_(S), ev)
+        # T is column-major in both orders (the kernels write it so), hence T.mT is row-major.
+        src_col_major = not transposed
+        dev.diag_free = store(
+            dev, blk(b, b), T.mT if transposed else T, [ev, *reads[b]], reorder=src_col_major != order.col_major
+        )
+
+    def off_diagonal(dev, b, r, cb, cb_start, cb_ready):
+        m, r0 = block_sizes[r], starts[r]
+        col_r = A[r0:, r0 : r0 + m]
+        if in_core:
+            cr, cr_ready = col_r, None
+        else:
+            cr = order.buf(dev.col_r, n - r0, m, n, mbs)
+            cr_ready = load(dev, cr, col_r, [dev.col_r_free])
+            reads[r].append(cr_ready)
+        ccb = cb[r0 - cb_start :]  # rows of column b from block-row r down
+        ev = compute(dev, "bulk", lambda: order.trmm_gemm(cr, ccb, m), cb_ready, cr_ready)
+        dev.col_r_free = ev
+        if in_core:
+            reads[r].append(ev)
+        if write_opposite:  # strict upper triangle: nobody reads it
+            store(dev, blk(b, r), ccb[:m].mT, [ev], reorder=True)
+        else:
+            store(dev, blk(r, b), ccb[:m], [ev, *reads[b]], reorder=False)
+
+    for dev in devs:
+        compute(dev, "bulk", dev.syrk.zero_)
+
+    for b in range(nb):
+        # 1. Each GPU loads column b from its first block-row >= b down. Every load is enqueued (and recorded in
+        #    reads[b]) before any store into column b.
+        steps = []
+        for dev in devs:
+            mine = [r for r in rows[dev.dev] if r >= b]
+            if not mine:
+                continue
+            cb_start = starts[mine[0]]
+            cb = order.buf(dev.col_b, n - cb_start, block_sizes[b], n, mbs)
+            cb_ready = load(dev, cb, A[cb_start:, starts[b] : starts[b + 1]], dev.col_b_free)
+            reads[b].append(cb_ready)
+            steps.append((dev, mine, cb, cb_start, cb_ready))
+        # 2. Tiles (r, b) of the GPU's block-rows. The diagonal one first: its SYRK reads rows of column b that the
+        #    other tiles overwrite.
+        for dev, mine, cb, cb_start, cb_ready in steps:
+            for r in mine:
                 if r == b:
-                    is_last_row = b_start + bb.length == N
-                    # SYRK on g_b[bb.length:, :] with output replacing g_b[:bb.length, :]
-                    # C = beta*C + alpha * op(A) @ op(A).T
-                    if not is_last_row:
-                        cublas_syrk(
-                            A=whole_col_b[bb.length * max_block_size :],
-                            lda=max_block_size,
-                            alpha=1.0,
-                            C=syrk_out,
-                            ldc=max_block_size,
-                            beta=0.0,
-                            upper=True,
-                            transpose=False,
-                            n=bb.length,
-                            k=N - b_start - bb.length,
-                        )
+                    diagonal(dev, b, cb, cb_ready)
+                else:
+                    off_diagonal(dev, b, r, cb, cb_start, cb_ready)
+            dev.col_b_free = [rt.record(dev.s(role)) for role in ("bulk", "crit", "d2h_bulk")]
 
-                    with torch.cuda.stream(s3):
-                        if independent_output:
-                            s1.synchronize()  # we need col_b to be loaded
-                        # Lower LAUUM for C-contig is equal to upper LAUUM for F-contig
-                        c_lauum_in = whole_col_b[: bb.length * max_block_size].view(bb.length, max_block_size)[
-                            :, : bb.length
-                        ]
-                        c_lauum_out = lauum_out[: bb.length, : bb.length]
 
-                        if independent_output:
-                            c_lauum_out.copy_(c_lauum_in)
-                        else:
-                            c_lauum_out.copy_(c_lauum_in.T)
-                        lauum_cuda(
-                            n=bb.length,
-                            A=c_lauum_in,
-                            lda=max_block_size,
-                            B=c_lauum_out,
-                            ldb=max_block_size,
-                            lower=False,
-                        )
+def par_lauum_lower(
+    A: torch.Tensor, block_sizes: Sequence[int], devices: Sequence[int], write_opposite: bool
+) -> torch.Tensor:
+    """In-place ``L^T L`` for the lower triangle ``L`` of A, on one or more GPUs.
 
-                    s1.wait_stream(s3)  # all subsequent work on s1 will need cur_lauum_out
-                    if not is_last_row:
-                        c_lauum_out.add_(syrk_out[: bb.length, : bb.length])
+    Parameters
+    ----------
+    A
+        Square C- or F-contiguous matrix, on the host (preferably pinned, so that copies overlap computation) or on a
+        GPU (then ``devices`` must be that GPU only).
+    block_sizes
+        Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Each GPU needs two buffers of
+        ``n * max(block_sizes)`` elements (one in core) and two tiles of ``max(block_sizes) ** 2`` elements, plus
+        one more tile out of core with ``write_opposite``.
+    devices
+        CUDA device indices. Block-rows are dealt to them round robin.
+    write_opposite
+        Write the result to the upper triangle and keep the strict lower triangle, instead of overwriting the
+        lower triangle.
+    """
+    n = A.shape[0]
+    if A.dim() != 2 or A.shape[1] != n:
+        raise ValueError(f"A must be a square matrix, found shape {tuple(A.shape)}.")
+    if not (is_f_contig(A) or is_contig(A)):
+        raise NotImplementedError("Parallel LAUUM is only implemented for contiguous matrices")
+    if sum(block_sizes) != n or any(b <= 0 for b in block_sizes):
+        raise ValueError(f"block_sizes must be positive and sum to {n}.")
+    if A.is_cuda and list(devices) != [A.device.index]:
+        raise ValueError(f"A is on {A.device}: the in-core LAUUM must run on that device only.")
 
-                    # copy back whole_col_b into Abb
-                    # Now lauum_out is F-contig, while Abb is C-contig
-                    Abb = A[bb.start : bb.end, bb.start : bb.end]
-                    if independent_output:
-                        Abb.copy_(c_lauum_out)
-                    else:
-                        Abb.copy_(c_lauum_out.T)
-                else:  # r > b
-                    br = block_allocs[r]
-
-                    # Load column r. Since r > b this column will be shorter than column b
-                    cuda_2d_copy_async(
-                        src_tensor=A[br.start, br.start],
-                        src_pitch=A.shape[1] * dts,
-                        dest_tensor=whole_col_r,
-                        dest_pitch=max_block_size * dts,
-                        width=br.length * dts,
-                        height=N - br.start,
-                    )
-                    # Restrict column b to only the last 'r' rows
-                    ccb = whole_col_b[(br.start - b_start) * max_block_size :]
-
-                    # TRMM on g_r[0:br.length, :] which is triangular (r*r)
-                    #         and cur_g_b[0:br.length, :]
-                    #         output is a r*b matrix and stored in first rows of ccb
-                    # C = alpha * op(A) @ B -- A triangular
-                    cublas_trmm(
-                        A=whole_col_r,
-                        lda=max_block_size,
-                        alpha=1.0,
-                        B=ccb,
-                        ldb=max_block_size,
-                        C=ccb,
-                        ldc=max_block_size,
-                        left=False,
-                        upper=True,
-                        transpose=True,
-                        unitriangular=False,
-                        m=bb.length,
-                        n=br.length,
-                    )
-
-                    # GEMM on g_r[br.length:, :].T and cur_g_b[bb.length:, :]
-                    #         output  is the same r*b matrix as before, outputs need to be summed.
-                    # C = alpha * op(A) @ op(B) + beta * C
-                    if br.end < N:
-                        cublas_gemm(
-                            A=ccb[br.length * max_block_size :],
-                            lda=max_block_size,
-                            alpha=1.0,
-                            B=whole_col_r[br.length * max_block_size :],
-                            ldb=max_block_size,
-                            C=ccb,
-                            ldc=max_block_size,
-                            beta=1.0,
-                            transa=False,
-                            transb=True,
-                            m=bb.length,
-                            n=br.length,
-                            k=N - br.start - br.length,
-                        )
-
-                    # Copy back to A[r, b]
-                    if is_cuda:
-                        ccb_square = ccb[: max_block_size * br.length].view(br.length, max_block_size)
-                        if independent_output:
-                            A[bb.start : bb.end, br.start : br.end].copy_(ccb_square[: br.length, : bb.length].T)
-                        else:
-                            A[br.start : br.end, bb.start : bb.end].copy_(ccb_square[: br.length, : bb.length])
-                    elif independent_output:
-                        # Copy must be transposed, copy to temp_bb first.
-                        cublas_2d_copy_to_host_async(
-                            rows=bb.length,
-                            cols=br.length,
-                            elem_size=dts,
-                            dev_tensor=ccb,
-                            lda=max_block_size,
-                            host_tensor=temp_bb,
-                            ldb=max_block_size,
-                        )
-                        s1.synchronize()
-                        A[bb.start : bb.end, br.start : br.end].copy_(temp_bb[: br.length, : bb.length].T)
-                    else:
-                        cublas_2d_copy_to_host_async(
-                            rows=bb.length,
-                            cols=br.length,
-                            elem_size=dts,
-                            dev_tensor=ccb,
-                            lda=max_block_size,
-                            host_tensor=A[br.start, bb.start],
-                            ldb=A.shape[0],
-                        )
-            s1.synchronize()
+    rt = _CudaRuntime(devices)
+    try:
+        _lauum_schedule(A, block_sizes, rt, write_opposite, in_core=A.is_cuda)
+    finally:
+        rt.finish()  # also on errors: queued work may still use the GPU buffers
+    return A

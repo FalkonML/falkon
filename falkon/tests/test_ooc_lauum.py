@@ -241,3 +241,120 @@ class TestLauumKernel:
 
 if __name__ == "__main__":
     pytest.main()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The multi-GPU schedule, run on the CPU with a simulated runtime and CPU stand-ins for the column-major kernels
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _cm(t, rows, cols, ld):
+    """The column-major (rows x cols) matrix with leading dimension ``ld`` at t's first element, as cuBLAS sees it."""
+    return t.as_strided((rows, cols), (1, ld))
+
+
+def _write_triangle(c, value, upper):
+    mask = torch.ones_like(c, dtype=torch.bool)
+    mask = mask.triu() if upper else mask.tril()
+    c.copy_(torch.where(mask, value, c))
+
+
+def _sim_syrk(A, lda, C, ldc, alpha, beta, upper, transpose, n, k):
+    a = _cm(A, k, n, lda).T if transpose else _cm(A, n, k, lda)
+    c = _cm(C, n, n, ldc)
+    value = alpha * a @ a.T if beta == 0 else alpha * a @ a.T + beta * c  # beta == 0: C is not read
+    _write_triangle(c, value, upper)
+
+
+def _sim_trmm(A, B, C, left, upper, transpose, unitriangular, alpha, m, n, lda, ldb, ldc):
+    ka = m if left else n
+    a = _cm(A, ka, ka, lda)
+    a = a.triu() if upper else a.tril()
+    if unitriangular:
+        a.diagonal().fill_(1)
+    if transpose:
+        a = a.T
+    b = _cm(B, m, n, ldb).clone()
+    _cm(C, m, n, ldc).copy_(alpha * (a @ b if left else b @ a))
+
+
+def _sim_gemm(A, lda, transa, B, ldb, transb, C, ldc, m, n, k, alpha, beta):
+    a = _cm(A, k, m, lda).T if transa else _cm(A, m, k, lda)
+    b = _cm(B, n, k, ldb).T if transb else _cm(B, k, n, ldb)
+    c = _cm(C, m, n, ldc)
+    c.copy_(alpha * a @ b if beta == 0 else alpha * a @ b + beta * c)
+
+
+def _sim_lauum(n, A, lda, B, ldb, lower):
+    a = _cm(A, n, n, lda)
+    value = a.tril().T @ a.tril() if lower else a.triu() @ a.triu().T
+    _write_triangle(_cm(B, n, n, ldb), value, upper=not lower)
+
+
+class TestSimulatedLauumSchedule:
+    CONFIGS = [
+        # (n, block sizes, simulated GPUs)
+        pytest.param(40, [40], 1, id="1block"),
+        pytest.param(60, [20, 20, 20], 1, id="3blocks-1gpu"),
+        pytest.param(40, [15, 25], 3, id="more-gpus-than-blocks"),
+        pytest.param(100, [17, 17, 17, 17, 16, 16], 2, id="6blocks-2gpu"),
+        pytest.param(97, [10, 11, 12, 9, 13, 14, 8, 10, 10], 3, id="uneven-9blocks-3gpu"),
+        pytest.param(31, [1, 7, 1, 10, 1, 11], 2, id="blocks-of-1"),
+    ]
+
+    @pytest.fixture(autouse=True)
+    def sim_kernels(self, monkeypatch):
+        import falkon.ooc_ops.parallel_lauum as pl
+
+        monkeypatch.setattr(pl, "cublas_syrk", _sim_syrk)
+        monkeypatch.setattr(pl, "cublas_trmm", _sim_trmm)
+        monkeypatch.setattr(pl, "cublas_gemm", _sim_gemm)
+        monkeypatch.setattr(pl, "lauum_cuda", _sim_lauum)
+
+    @staticmethod
+    def run(n, block_sizes, num_devices, order, write_opposite, in_core, seed, runtime_cls=None):
+        from falkon.ooc_ops.parallel_lauum import _lauum_schedule
+        from falkon.tests.test_ooc_potrf import SimRuntime
+
+        g = torch.Generator().manual_seed(seed)
+        A = torch.rand(n, n, generator=g, dtype=torch.float64)
+        if order == "F":
+            A = A.T.contiguous().T
+        A0 = A.clone()
+        expected = A0.tril().T @ A0.tril()
+        rt = (runtime_cls or SimRuntime)(1 if in_core else num_devices, seed=seed)
+        _lauum_schedule(A, block_sizes, rt, write_opposite=write_opposite, in_core=in_core)
+        rt.finish()
+        return A, A0, expected
+
+    @pytest.mark.parametrize("n,block_sizes,num_devices", CONFIGS)
+    @pytest.mark.parametrize("order", ["F", "C"])
+    @pytest.mark.parametrize("write_opposite", [False, True], ids=["overwrite", "write_opposite"])
+    @pytest.mark.parametrize("in_core", [False, True], ids=["ooc", "in_core"])
+    def test_random_orders(self, n, block_sizes, num_devices, order, write_opposite, in_core):
+        for seed in range(4):
+            A, A0, expected = self.run(n, block_sizes, num_devices, order, write_opposite, in_core, seed)
+            if write_opposite:
+                torch.testing.assert_close(A.triu(), expected.triu(), rtol=1e-12, atol=1e-12)
+                torch.testing.assert_close(A.tril(-1), A0.tril(-1), rtol=0, atol=0)
+            else:
+                torch.testing.assert_close(A.tril(), expected.tril(), rtol=1e-12, atol=1e-12)
+                torch.testing.assert_close(A.triu(1), A0.triu(1), rtol=0, atol=0)
+
+    @pytest.mark.parametrize("order", ["F", "C"])
+    def test_simulator_catches_missing_waits(self, order):
+        """without the waits between streams and GPUs the simulated runs go wrong"""
+        from falkon.tests.test_ooc_potrf import SimRuntime
+
+        class NoWaitRuntime(SimRuntime):
+            def wait(self, d, stream, ev):
+                pass
+
+        failures = 0
+        for seed in range(5):
+            A, _, expected = self.run(
+                100, [17, 17, 17, 17, 16, 16], 2, order, False, False, seed, runtime_cls=NoWaitRuntime
+            )
+            if not torch.allclose(A.tril(), expected.tril(), rtol=1e-12, atol=1e-12):
+                failures += 1
+        assert failures == 5
