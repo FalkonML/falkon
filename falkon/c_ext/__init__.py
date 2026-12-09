@@ -21,7 +21,6 @@ def _make_lazy_cuda_func(name: str) -> Callable:
 
 
 # Custom la functions
-parallel_potrf = _make_lazy_cuda_func("parallel_potrf")
 lauum_cuda = _make_lazy_cuda_func("lauum")
 
 # Triangular helpers
@@ -41,18 +40,9 @@ sparse_bdot = _make_lazy_cuda_func("sparse_bdot")
 square_norm = _make_lazy_cuda_func("square_norm")
 
 # Wrappers
-cublas_2d_copy_to_dev_async = _make_lazy_cuda_func("cublas_2d_copy_to_dev_async")
-cublas_2d_copy_to_dev = _make_lazy_cuda_func("cublas_2d_copy_to_dev")
-cublas_2d_copy_to_host_async = _make_lazy_cuda_func("cublas_2d_copy_to_host_async")
-cublas_2d_copy_to_host = _make_lazy_cuda_func("cublas_2d_copy_to_host")
-cuda_2d_copy_async = _make_lazy_cuda_func("cuda_2d_copy_async")
-cuda_2d_copy = _make_lazy_cuda_func("cuda_2d_copy")
-cuda_1d_copy_async = _make_lazy_cuda_func("cuda_1d_copy_async")
-cuda_1d_copy = _make_lazy_cuda_func("cuda_1d_copy")
 mem_get_info = _make_lazy_cuda_func("mem_get_info")
 cusolver_potrf_buffer_size = _make_lazy_cuda_func("cusolver_potrf_buffer_size")
 cusolver_potrf = _make_lazy_cuda_func("cusolver_potrf")
-potrf = _make_lazy_cuda_func("potrf")
 cublas_trsm = _make_lazy_cuda_func("cublas_trsm")
 cublas_trmm = _make_lazy_cuda_func("cublas_trmm")
 cublas_gemm = _make_lazy_cuda_func("cublas_gemm")
