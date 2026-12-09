@@ -1,5 +1,5 @@
-import math
 import time
+from contextlib import ExitStack
 
 import numpy as np
 import torch
@@ -26,7 +26,7 @@ def test_large_lauum():
 
     for N in Ns:
         for pin in [True]:
-            for order in ["C"]:
+            for order in ["C", "F"]:
                 torch.manual_seed(0)
                 # C-contiguous (row-contiguous)
                 mat = get_mat(order, dt, N)
@@ -35,23 +35,29 @@ def test_large_lauum():
 
                 print(f"Starting run with N={N}, order={order}, pin={pin}", flush=True)
                 times = []
-                
-                with profile(
-                    activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA] if do_profile else [],
-                    schedule=torch.profiler.schedule(wait=runs - 2 if do_profile else runs, warmup=1, active=1),
-                    record_shapes=True,
-                ) as prof:
+                prof = None 
+                with ExitStack() as stack:
+                    if do_profile:
+                        prof = profile(
+                            activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+                            schedule=torch.profiler.schedule(wait=runs - 2, warmup=1, active=1),
+                            record_shapes=True,
+                        )
+                        stack.enter_context(prof)
                     for _ in range(runs):
                         t_start = time.time()
                         gpu_lauum(mat, upper=False, overwrite=True, write_opposite=True, opt=basic_opt)
                         torch.cuda.synchronize()
                         times.append(time.time() - t_start)
-                        prof.step()
+                        if do_profile:
+                            assert prof is not None
+                            prof.step()
                 print(
                     f"MIN time({runs}), N={N}, pinned={pin}, "
                     f"dtype={dt}, order={order}: {np.min(times):.2f}s"
                 )
                 if do_profile:
+                    assert prof is not None
                     prof.export_chrome_trace(f"trace_N{N}_pin{pin}_dt{dt}_{order}.json")
 
 
