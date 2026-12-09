@@ -15,6 +15,10 @@ answer two questions:
      pinned   the matrix lives in pinned host memory and the out-of-core path runs on ``--gpus`` GPUs
      ref-mm   in-core reference: ``tril(A).T @ tril(A)`` with a plain cuBLAS GEMM (6x the flops of LAUUM, needs
               room for two more matrices). How close the blocked algorithm gets to "just call cuBLAS".
+     kernel   in-core, the whole matrix in a single call of the custom kernel ``falkon.c_ext.lauum_cuda`` (the one
+              the blocked algorithm uses on diagonal blocks), into a second n x n buffer which is then written back
+              into the output triangle. The time includes the write-back; the kernel alone is printed separately.
+              The kernel indexes with 32-bit ints, so it only runs while n^2 < 2^31 (n <= 46340).
 
 TFLOP/s are effective: ``n^3 / 3`` (the flops of LAUUM) over the time. Before each problem the script also measures,
 on GPU 0 and for every block size of the sweep, the speed of a square GEMM and of the custom diagonal-block kernel
@@ -41,6 +45,7 @@ Examples
 import argparse
 import collections
 import contextlib
+import functools
 import itertools
 import json
 import math
@@ -58,8 +63,11 @@ from falkon.utils.tensor_helpers import create_fortran
 
 DTYPES = {"float32": torch.float32, "float64": torch.float64}
 RESID_TOL = {"float32": 1e-4, "float64": 1e-10}
-MODES = ("incore", "staged", "pinned", "ref-mm")
-SINGLE_GPU_MODES = ("incore", "staged", "ref-mm")
+MODES = ("incore", "staged", "pinned", "ref-mm", "kernel")
+SINGLE_GPU_MODES = ("incore", "staged", "ref-mm", "kernel")
+GPU_RESIDENT_MODES = ("incore", "ref-mm", "kernel")  # the matrix lives on GPU 0
+NO_BLOCKS_MODES = ("ref-mm", "kernel")  # no block size to sweep
+KERNEL_MAX_N = 46340  # lauum_cuda computes offsets in int32
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -212,7 +220,44 @@ def make_runner(mode, devices, block_size, write_opposite, max_gpu_mem, record):
             torch.mm(L.T, L)
 
         return ref_mm
+    if mode == "kernel":
+        return functools.partial(run_kernel, write_opposite=write_opposite, record=record)
     raise ValueError(mode)
+
+
+def run_kernel(A, write_opposite, record, chunk=4096):
+    """LAUUM of the whole matrix with one ``lauum_cuda`` call, then the result is written into A's output triangle.
+
+    The kernel reads one triangle of its input and writes the same triangle of a different output (in place would
+    race), with column-major indexing. A C-contiguous A is the column-major A.T, whose upper triangle holds L^T:
+    the upper kernel computes L^T (L^T)^T = L^T L as well.
+    """
+    from falkon.c_ext import lauum_cuda
+
+    n = A.shape[0]
+    out = create_fortran((n, n), A.dtype, A.device)
+    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    start.record()
+    if A.stride(0) == 1:  # F-contiguous: lower kernel, result in the lower triangle of out
+        lauum_cuda(n=n, A=A, lda=A.stride(1), B=out, ldb=n, lower=True)
+        res_lower = out
+    else:  # C-contiguous: upper kernel on A.T, result in the upper triangle of out
+        lauum_cuda(n=n, A=A.T, lda=A.stride(0), B=out, ldb=n, lower=False)
+        res_lower = out.T  # the result is symmetric
+    end.record()
+
+    # Write-back, by column panels: upper triangle of A <- res_lower.T (write_opposite), or lower <- res_lower.
+    src = res_lower.T if write_opposite else res_lower
+    rows = torch.arange(n, device=A.device)[:, None]
+    for j0 in range(0, n, chunk):
+        j1 = min(j0 + chunk, n)
+        cols = torch.arange(j0, j1, device=A.device)[None, :]
+        mask = rows <= cols if write_opposite else rows >= cols
+        panel = A[:, j0:j1]
+        panel.copy_(torch.where(mask, src[:, j0:j1], panel))
+    end.synchronize()
+    record.setdefault("kernel_times", []).append(start.elapsed_time(end) / 1e3)
+    record["kernel_time"] = min(record["kernel_times"])
 
 
 def sync_all():
@@ -251,6 +296,8 @@ def print_row(row):
         if "resid" in row:
             ok = row["resid"] < RESID_TOL[row["dtype"]] and row["guard_ok"]
             status += f"  resid {row['resid']:.1e}{'' if ok else '  << CHECK FAILED'}"
+    if "kernel_time" in row:
+        status += f"  (lauum_cuda alone {row['kernel_time']:.3f}s, {row['n'] ** 3 / 3 / row['kernel_time'] / 1e12:.2f} TFLOP/s)"
     blocks = row.get("block_sizes")
     bdesc = f"k={len(blocks):3d} bs={max(blocks):6d} cap={row['max_block_size']:7d}" if blocks else " " * 26
     print(
@@ -327,14 +374,17 @@ def run_problem(args, n, dtype_name, order, results):
     print(f"\n=== n={n} {dtype_name} order={order} ({n * n * dtype.itemsize / 2**30:.1f}GB) ===", flush=True)
 
     def configs(mode):
-        if mode == "ref-mm":
+        if mode in NO_BLOCKS_MODES:
             return [(1, "-")]
         gpus = [1] if mode in SINGLE_GPU_MODES else args.gpus
         return list(itertools.product(gpus, block_sizes))
 
     for mode in args.modes:
-        on_gpu = mode in ("incore", "ref-mm")
-        copies = {"incore": 1, "staged": 1, "ref-mm": 3}.get(mode, 0)
+        if mode == "kernel" and n > KERNEL_MAX_N:
+            print(f"kernel: skipped, lauum_cuda overflows its int32 indices for n > {KERNEL_MAX_N}")
+            continue
+        on_gpu = mode in GPU_RESIDENT_MODES
+        copies = {"incore": 1, "staged": 1, "ref-mm": 3, "kernel": 2}.get(mode, 0)
         if copies and not fits_on_gpu(n, dtype, copies, max_gpu_mem):
             print(f"{mode}: skipped, {copies} copies of the matrix do not fit on GPU 0")
             continue
@@ -381,6 +431,12 @@ def print_summary(results):
             o = best_by_mode.get((other, 1))
             if pinned1 and o:
                 print(f"  pinned (1 GPU) / {other}: {pinned1['best'] / o['best']:.2f}x")
+        incore, kernel = best_by_mode.get(("incore", 1)), best_by_mode.get(("kernel", 1))
+        if incore and kernel:
+            print(
+                f"  kernel / incore (blocked): {kernel['best'] / incore['best']:.2f}x with write-back, "
+                f"{kernel['kernel_time'] / incore['best']:.2f}x the kernel alone"
+            )
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -470,7 +526,9 @@ def profile_run(args):
     dtype = DTYPES[dtype_name]
     max_gpu_mem = args.max_gpu_mem_gb * 2**30
     os.makedirs(args.profile, exist_ok=True)
-    A = alloc(n, dtype, order, "cuda:0" if mode in ("incore", "ref-mm") else "cpu")
+    if mode == "kernel" and n > KERNEL_MAX_N:
+        raise SystemExit(f"lauum_cuda overflows its int32 indices for n > {KERNEL_MAX_N}")
+    A = alloc(n, dtype, order, "cuda:0" if mode in GPU_RESIDENT_MODES else "cpu")
     fill(A, args.seed)
     checker = None if args.no_check or mode == "ref-mm" else Checker(
         A, args.write_opposite, args.probes, args.chunk, args.seed + 1
