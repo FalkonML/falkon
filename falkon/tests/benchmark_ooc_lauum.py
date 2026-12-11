@@ -1,4 +1,4 @@
-"""Benchmark for the parallel LAUUM (``falkon.ooc_ops.ooc_lauum._parallel_lauum_runner``).
+"""Benchmark for the parallel LAUUM (``falkon.ooc_ops.ooc_lauum.gpu_lauum``).
 
 Computes ``L^T L`` for the lower triangle ``L`` of the input, as ``gpu_lauum(..., upper=False)`` does. It is meant to
 answer two questions:
@@ -54,11 +54,12 @@ import os
 import statistics
 import time
 import traceback
-from types import SimpleNamespace
+from unittest import mock
 
 import torch
 
 import falkon.ooc_ops.ooc_lauum as ooc_lauum
+from falkon.options import FalkonOptions
 from falkon.ooc_ops.ooc_utils import calc_block_sizes
 from falkon.utils.tensor_helpers import create_fortran
 
@@ -161,59 +162,55 @@ class Checker:
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def gpu_info_for(devices, max_gpu_mem: float):
-    """What ``gpu_lauum`` passes to the runner, measured now (so after the matrix has been allocated)."""
-    info = []
-    for d in devices:
-        free = torch.cuda.mem_get_info(d)[0]
-        info.append(SimpleNamespace(Id=d, actual_free_mem=min((free - 300 * 2**20) * 0.95, max_gpu_mem * 0.95)))
-    return info
+DOUBLE_BUFFER = {"auto": None, "on": True, "off": False}
 
 
 @contextlib.contextmanager
-def block_size_override(block_size, record: dict):
-    """Replace the block-size choice of the runner, and record the memory cap and the blocks it used.
+def lauum_overrides(num_gpus: int, block_size, double_buffer: str, record: dict):
+    """Run ``gpu_lauum`` on the first ``num_gpus`` GPUs, with the given block size and double buffering, and record
+    the memory cap, the blocks and the double buffering it used.
 
-    ``auto`` keeps ``calc_block_sizes3`` (blocks of about 7000, below the memory cap). An integer splits the matrix
-    evenly into blocks of at most that size, still below the memory cap, with a multiple of the GPU count.
+    Block size ``auto`` keeps ``calc_block_sizes3`` (blocks of about 7000, below the memory cap); an integer splits
+    the matrix evenly into blocks of at most that size, still below the memory cap, with a multiple of the GPU count.
+    Double buffering ``on`` / ``off`` overrides ``gpu_lauum``'s choice, after it has chosen the blocks: forcing it
+    ``on`` when ``gpu_lauum`` would not use it may exceed the memory available.
     """
-    orig = ooc_lauum.calc_block_sizes3
+    orig_block_sizes = ooc_lauum.calc_block_sizes3
+    orig_par_lauum = ooc_lauum.par_lauum_lower
+    orig_device_info = ooc_lauum.devices.get_device_info
 
-    def patched(max_block_size, num_devices, num_rows):
+    def block_sizes(max_block_size, num_devices, num_rows):
         if block_size == "auto":
-            bs = orig(max_block_size, num_devices, num_rows)
+            bs = orig_block_sizes(max_block_size, num_devices, num_rows)
         else:
             bs = calc_block_sizes(min(block_size, max_block_size), num_devices, num_rows, 1)
         record.update(max_block_size=max_block_size, block_sizes=bs)
         return bs
 
-    orig_par_lauum = ooc_lauum.par_lauum_lower
-
-    def recording_par_lauum(*args, **kwargs):
+    def par_lauum(*args, **kwargs):
+        if double_buffer != "auto":
+            kwargs["double_buffer"] = DOUBLE_BUFFER[double_buffer]
         record["double_buffer_used"] = kwargs.get("double_buffer")
         return orig_par_lauum(*args, **kwargs)
 
-    ooc_lauum.calc_block_sizes3 = patched
-    ooc_lauum.par_lauum_lower = recording_par_lauum
-    try:
+    def device_info(opt):
+        return {k: v for k, v in orig_device_info(opt).items() if k < num_gpus}
+
+    with (
+        mock.patch.object(ooc_lauum, "calc_block_sizes3", block_sizes),
+        mock.patch.object(ooc_lauum, "par_lauum_lower", par_lauum),
+        mock.patch.object(ooc_lauum.devices, "get_device_info", device_info),
+    ):
         yield
-    finally:
-        ooc_lauum.calc_block_sizes3 = orig
-        ooc_lauum.par_lauum_lower = orig_par_lauum
 
 
-DOUBLE_BUFFER = {"auto": None, "on": True, "off": False}
-
-
-def make_runner(mode, devices, block_size, write_opposite, max_gpu_mem, record, double_buffer="auto"):
+def make_runner(mode, num_gpus, block_size, write_opposite, max_gpu_mem, record, double_buffer="auto"):
     """A function of the input matrix running one LAUUM in the given mode."""
+    opt = FalkonOptions(use_cpu=False, compute_arch_speed=False, max_gpu_mem=max_gpu_mem)
 
     def run_lauum(A):
-        gpu_info = gpu_info_for([A.device.index] if A.is_cuda else devices, max_gpu_mem)
-        with block_size_override(block_size, record):
-            ooc_lauum._parallel_lauum_runner(
-                A, write_opposite=write_opposite, gpu_info=gpu_info, double_buffer=DOUBLE_BUFFER[double_buffer]
-            )
+        with lauum_overrides(num_gpus, block_size, double_buffer, record):
+            ooc_lauum.gpu_lauum(A, upper=False, overwrite=True, write_opposite=write_opposite, opt=opt)
 
     if mode in ("incore", "pinned"):
         return run_lauum
@@ -412,7 +409,7 @@ def run_problem(args, n, dtype_name, order, results):
             checker = Checker(A, args.write_opposite, args.probes, args.chunk, args.seed + 1)
         for G, bs, db in configs(mode):
             record = {}
-            fn = make_runner(mode, list(range(G)), bs, args.write_opposite, max_gpu_mem, record, db)
+            fn = make_runner(mode, G, bs, args.write_opposite, max_gpu_mem, record, db)
             row = dict(
                 kind="run", n=n, dtype=dtype_name, order=order, mode=mode, gpus=G, block_size=bs, double_buffer=db
             )
@@ -556,7 +553,7 @@ def profile_run(args):
         A, args.write_opposite, args.probes, args.chunk, args.seed + 1
     )
     record = {}
-    fn = make_runner(mode, list(range(G)), bs, args.write_opposite, max_gpu_mem, record, db)
+    fn = make_runner(mode, G, bs, args.write_opposite, max_gpu_mem, record, db)
 
     def timed():
         fill(A, args.seed)
@@ -635,7 +632,8 @@ def main():
         nargs="+",
         choices=list(DOUBLE_BUFFER),
         default=["auto"],
-        help="pinned mode: two GPU buffers per column so loads overlap computation; auto: unless it shrinks blocks",
+        help="pinned mode: two GPU buffers per column so loads overlap computation; auto: gpu_lauum's choice. "
+        "on/off override it after the blocks are chosen (forcing 'on' may exceed the memory available)",
     )
     p.add_argument(
         "--no-write-opposite",
