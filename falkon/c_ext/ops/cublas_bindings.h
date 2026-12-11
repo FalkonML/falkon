@@ -16,44 +16,5 @@ void cublas_trsm(
         int64_t n,
         int64_t lda,
         int64_t ldb);
-void cublas_trmm(
-        const at::Tensor& A,
-        const at::Tensor& B,
-        at::Tensor& C,
-        bool left,
-        bool upper,
-        bool transpose,
-        bool unitriangular,
-        const at::Scalar& alpha,
-        int64_t m,
-        int64_t n,
-        int64_t lda,
-        int64_t ldb,
-        int64_t ldc);
-void cublas_gemm(
-        const at::Tensor& A,
-        int64_t lda,
-        bool transa,
-        const at::Tensor& B,
-        int64_t ldb,
-        bool transb,
-        at::Tensor& C,
-        int64_t ldc,
-        int64_t m,
-        int64_t n,
-        int64_t k,
-        const at::Scalar& alpha,
-        const at::Scalar& beta);
-void cublas_syrk(
-        const at::Tensor& A,
-        int64_t lda,
-        at::Tensor& C,
-        int64_t ldc,
-        const at::Scalar& alpha,
-        const at::Scalar& beta,
-        bool upper,
-        bool transpose,
-        int64_t n,
-        int64_t k);
 } // namespace ops
 } // namespace falkon
