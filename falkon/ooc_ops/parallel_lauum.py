@@ -7,7 +7,7 @@ from typing import Sequence
 
 import torch
 
-from falkon.c_ext import cublas_gemm, cublas_syrk, cublas_trmm, lauum_cuda
+from falkon.c_ext import lauum_cuda
 from falkon.utils.tensor_helpers import extract_fortran, extract_same_stride, is_contig, is_f_contig
 
 from .ooc_potrf import _CudaRuntime
@@ -15,72 +15,29 @@ from .ooc_potrf import _CudaRuntime
 __all__ = ("par_lauum_lower",)
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Memory orders
-#
-# The schedule works with PyTorch views and indices, which mean the same thing in both orders: the GPU buffers have
-# the memory order of A, so that loads and stores are 2D copies (``_CudaRuntime.copy``). The tile operations call
-# column-major kernels (cuBLAS and ``lauum_cuda``), and these two classes translate them for each order.
-# In terms of views, with col_b and col_r the parts of columns b and r of L from block-row r down:
-#   diagonal tile (b, b):  R = tril(col_b[:sb])^T tril(col_b[:sb]) + col_b[sb:]^T col_b[sb:]    (LAUUM + SYRK)
-#   tile (r, b), r > b:    R = tril(col_r[:sr])^T col_b[:sr] + col_r[sr:]^T col_b[sr:]          (TRMM + GEMM)
-# where sb, sr are the sizes of blocks b and r.
-# ---------------------------------------------------------------------------------------------------------------
+# The tile products are written with PyTorch matrix products on views, which mean the same thing in both memory
+# orders. Only the diagonal-tile kernel ``lauum_cuda`` is column-major, and these two classes call it for each order.
 
 
 class FLAUUMOps:
     """A is column-major: a view ``t`` is the column-major matrix ``t`` with leading dimension ``t.stride(1)``."""
 
     col_major = True
-    # Triangle of the diagonal tile the LAUUM and SYRK below write, in PyTorch indices.
+    # Triangle of the diagonal tile ``lauum`` writes, in PyTorch indices.
     result_upper = False
-
-    @staticmethod
-    def syrk(X: torch.Tensor, out: torch.Tensor) -> None:
-        """lower triangle of out <- X^T X"""
-        cublas_syrk(
-            A=X, lda=X.stride(1), alpha=1.0, C=out, ldc=out.stride(1), beta=0.0,
-            upper=False, transpose=True, n=X.shape[1], k=X.shape[0],
-        )
 
     @staticmethod
     def lauum(diag_in: torch.Tensor, out: torch.Tensor) -> None:
         """lower triangle of out <- tril(diag_in)^T tril(diag_in)"""
         lauum_cuda(n=diag_in.shape[0], A=diag_in, lda=diag_in.stride(1), B=out, ldb=out.stride(1), lower=True)
 
-    @staticmethod
-    def trmm_gemm(col_r: torch.Tensor, col_b: torch.Tensor, size_r: int) -> None:
-        """col_b[:size_r] <- tril(col_r[:size_r])^T col_b[:size_r] + col_r[size_r:]^T col_b[size_r:]"""
-        size_b = col_b.shape[1]
-        cublas_trmm(
-            A=col_r, lda=col_r.stride(1), alpha=1.0, B=col_b, ldb=col_b.stride(1), C=col_b, ldc=col_b.stride(1),
-            left=True, upper=False, transpose=True, unitriangular=False, m=size_r, n=size_b,
-        )
-        if col_r.shape[0] > size_r:
-            cublas_gemm(
-                A=col_r[size_r:], lda=col_r.stride(1), alpha=1.0, B=col_b[size_r:], ldb=col_b.stride(1),
-                C=col_b, ldc=col_b.stride(1), beta=1.0,
-                transa=True, transb=False, m=size_r, n=size_b, k=col_r.shape[0] - size_r,
-            )
-
 
 class CLAUUMOps:
-    """A is row-major: a view ``t`` is the column-major matrix ``t^T`` with leading dimension ``t.stride(0)``.
-
-    So each operation below is the transpose of the one of ``FLAUUMOps``.
-    """
+    """A is row-major: a view ``t`` is the column-major matrix ``t^T`` with leading dimension ``t.stride(0)``."""
 
     col_major = False
-    # The column-major kernels see tril(diag_in)^T, an upper triangular matrix: they write the upper triangle.
+    # The column-major kernel sees tril(diag_in)^T, an upper triangular matrix: it writes the upper triangle.
     result_upper = True
-
-    @staticmethod
-    def syrk(X: torch.Tensor, out: torch.Tensor) -> None:
-        """upper triangle of out <- X^T X. Column-major, X is X^T (n x k) and this is X^T (X^T)^T."""
-        cublas_syrk(
-            A=X, lda=X.stride(0), alpha=1.0, C=out, ldc=out.stride(1), beta=0.0,
-            upper=True, transpose=False, n=X.shape[1], k=X.shape[0],
-        )
 
     @staticmethod
     def lauum(diag_in: torch.Tensor, out: torch.Tensor) -> None:
@@ -88,32 +45,49 @@ class CLAUUMOps:
         upper triangle U is tril(diag_in)^T, and the upper kernel computes U U^T."""
         lauum_cuda(n=diag_in.shape[0], A=diag_in, lda=diag_in.stride(0), B=out, ldb=out.stride(1), lower=False)
 
-    @staticmethod
-    def trmm_gemm(col_r: torch.Tensor, col_b: torch.Tensor, size_r: int) -> None:
-        """col_b[:size_r] <- tril(col_r[:size_r])^T col_b[:size_r] + col_r[size_r:]^T col_b[size_r:].
 
-        Column-major the output is col_b[:size_r]^T (size_b x size_r) <- col_b[:size_r]^T tril(col_r[:size_r])
-        + col_b[size_r:]^T col_r[size_r:], where col_r[:size_r] is seen as its transpose, upper triangular.
-        """
-        size_b = col_b.shape[1]
-        cublas_trmm(
-            A=col_r, lda=col_r.stride(0), alpha=1.0, B=col_b, ldb=col_b.stride(0), C=col_b, ldc=col_b.stride(0),
-            left=False, upper=True, transpose=True, unitriangular=False, m=size_b, n=size_r,
-        )
-        if col_r.shape[0] > size_r:
-            cublas_gemm(
-                A=col_b[size_r:], lda=col_b.stride(0), alpha=1.0, B=col_r[size_r:], ldb=col_r.stride(0),
-                C=col_b, ldc=col_b.stride(0), beta=1.0,
-                transa=False, transb=True, m=size_b, n=size_r, k=col_r.shape[0] - size_r,
-            )
+# Width of the panels the tile products below are split into. Matrix products on panels of this width run at full
+# speed, and the parts computed in excess of a triangular product (diagonal blocks of the panels) stay small.
+PANEL = 1024
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Schedule
-# ---------------------------------------------------------------------------------------------------------------
+def _syrk(X: torch.Tensor, out: torch.Tensor, upper: bool, panel: int) -> None:
+    """One triangle of out <- X^T X, the other set to zero.
+
+    Like cuBLAS SYRK, only the blocks of panels on the requested side of the diagonal are computed: with q panels,
+    (q + 1) / (2q) of the full product. Each row panel of the output is a single matrix product into ``out``.
+    """
+    n = X.shape[1]
+    for i0 in range(0, n, panel):
+        i1 = min(i0 + panel, n)
+        cols = slice(i0, n) if upper else slice(0, i1)
+        torch.mm(X[:, i0:i1].mT, X[:, cols], out=out[i0:i1, cols])
+    if upper:
+        out.triu_()
+    else:
+        out.tril_()
 
 
-class _ColumnBuffers:
+def _trmm_gemm(col_r: torch.Tensor, col_b: torch.Tensor, size_r: int, tri: torch.Tensor, tmp: torch.Tensor) -> None:
+    """col_b[:size_r] <- tril(col_r[:size_r])^T col_b[:size_r] + col_r[size_r:]^T col_b[size_r:], in place.
+
+    By panels of rows of the output, from the top: the panel at rows I = i0:i1 is
+    ``tril(col_r[I, I])^T col_b[I] + col_r[i1:, I]^T col_b[i1:]``, which reads the rows of col_b from I down, which
+    no panel has overwritten yet. The rest of the triangle of col_r[:size_r] goes into the second product, a GEMM.
+    ``tri`` (panel x panel) and ``tmp`` (panel x size_b) hold the triangle and the first product.
+    """
+    panel = tri.shape[0]
+    for i0 in range(0, size_r, panel):
+        i1 = min(i0 + panel, size_r)
+        tri_i = torch.tril(col_r[i0:i1, i0:i1], out=tri[: i1 - i0, : i1 - i0])
+        tmp_i = torch.mm(tri_i.mT, col_b[i0:i1], out=tmp[: i1 - i0])
+        if col_r.shape[0] > i1:
+            torch.addmm(tmp_i, col_r[i1:, i0:i1].mT, col_b[i1:], out=col_b[i0:i1])
+        else:
+            col_b[i0:i1].copy_(tmp_i)
+
+
+class ColBufs:
     """GPU buffers for columns of tiles, used in turn, each with the events after which it may be overwritten.
 
     With two buffers, the next load goes to the buffer the current computation is not using, and overlaps it.
@@ -135,7 +109,7 @@ class _ColumnBuffers:
         self.free_after[self.current] = events
 
 
-class _LauumGPUState:
+class LauumGPUState:
     """Per-GPU buffers, and the events after which they may be overwritten. Matrices have the memory order of
     ``like`` (A), except the two tiles the column-major kernels write."""
 
@@ -151,9 +125,15 @@ class _LauumGPUState:
 
         # In core, column r is read from A, and loads of column b are fast device copies: one buffer is enough.
         count = 2 if double_buffer and not in_core else 1
-        self.col_b = _ColumnBuffers([alloc(n, max_bs) for _ in range(count)])
-        self.col_r = None if in_core else _ColumnBuffers([alloc(n, max_bs) for _ in range(count)])
-        self.syrk_out = extract_fortran(rt.alloc(dev, max_bs**2, dtype), size=(max_bs, max_bs), offset=0)
+        self.col_b = ColBufs([alloc(n, max_bs) for _ in range(count)])
+        self.col_r = None if in_core else ColBufs([alloc(n, max_bs) for _ in range(count)])
+        # Work tile of the compute stream ("bulk"): the SYRK output of a diagonal tile, or the panel buffers of
+        # _trmm_gemm for an off-diagonal one. The stream orders its uses. Panels of at most max_bs / 2 rows fit.
+        self.panel = max(1, min(PANEL, max_bs // 2))
+        work = rt.alloc(dev, max(max_bs**2, self.panel * (max_bs + self.panel)), dtype)
+        self.syrk_out = extract_fortran(work, size=(max_bs, max_bs), offset=0)
+        self.panel_tmp = extract_same_stride(work, size=(self.panel, max_bs), other=like)  # A's order: cheap copies
+        self.panel_tri = work[self.panel * max_bs : self.panel * (max_bs + self.panel)].view(self.panel, self.panel)
         self.diag_out = extract_fortran(rt.alloc(dev, max_bs**2, dtype), size=(max_bs, max_bs), offset=0)
         self.diag_out_free_after = None
         # Tiles stored transposed into a host matrix are reordered here first (to A's memory order).
@@ -184,7 +164,7 @@ def _lauum_schedule(
     Concurrency
     -----------
     As in ``ooc_potrf._potrf_schedule``: a single thread enqueues all the work, and dependencies between streams and
-    GPUs are CUDA events. Per GPU: loads on ``h2d_bulk``, TRMM / GEMM / SYRK on ``bulk``, the diagonal LAUUM on
+    GPUs are CUDA events. Per GPU: loads on ``h2d_bulk``, the tile products on ``bulk``, the diagonal LAUUM on
     ``crit`` (it runs alongside the SYRK), stores on ``d2h_bulk``. With ``double_buffer``, columns b and r each have
     two GPU buffers used in turn, so that the loads of the next column r and of the next step's column b overlap the
     current computation (out of core). The one dependency between GPUs: a store into column j of A waits for every
@@ -199,7 +179,7 @@ def _lauum_schedule(
     ops = FLAUUMOps if is_f_contig(A) else CLAUUMOps
     my_rows = [range(d, num_blocks, num_gpus) for d in range(num_gpus)]  # block-rows of each GPU
     devs = [
-        _LauumGPUState(rt, d, A, max_bs, in_core, scratch=write_opposite and not in_core, double_buffer=double_buffer)
+        LauumGPUState(rt, d, A, max_bs, in_core, scratch=write_opposite and not in_core, double_buffer=double_buffer)
         for d in range(num_gpus)
     ]
     col_reads = collections.defaultdict(list)  # j -> events after which reads of column j of A are done
@@ -253,8 +233,8 @@ def _lauum_schedule(
 
         ev = compute(dev, "crit", lauum, col_b_ready, dev.diag_out_free_after)
         if starts[b + 1] < n:
-            syrk_out = dev.syrk_out[:size_b, :size_b]  # its other triangle stays zero: zeroed once, never written
-            compute(dev, "bulk", lambda: ops.syrk(col_b[size_b:], syrk_out), col_b_ready)
+            syrk_out = dev.syrk_out[:size_b, :size_b]  # the same triangle as the LAUUM, the other one zero
+            compute(dev, "bulk", lambda: _syrk(col_b[size_b:], syrk_out, ops.result_upper, dev.panel), col_b_ready)
             ev = compute(dev, "bulk", lambda: diag_out.add_(syrk_out), ev)
         # diag_out is column-major in both orders (the kernels write it so), hence its transpose is row-major.
         src_col_major = not transposed
@@ -276,7 +256,10 @@ def _lauum_schedule(
             col_r = buf[: n - start_r, :size_r]
             col_r_ready = load(dev, col_r, a_col_r, free_after)
             col_reads[r].append(col_r_ready)
-        ev = compute(dev, "bulk", lambda: ops.trmm_gemm(col_r, col_b, size_r), col_b_ready, col_r_ready)
+        tmp = dev.panel_tmp[:, : col_b.shape[1]]
+        ev = compute(
+            dev, "bulk", lambda: _trmm_gemm(col_r, col_b, size_r, dev.panel_tri, tmp), col_b_ready, col_r_ready
+        )
         if in_core:
             col_reads[r].append(ev)
         else:
@@ -285,9 +268,6 @@ def _lauum_schedule(
             store(dev, a_tile(b, r), col_b[:size_r].mT, [ev], reorder=True)
         else:
             store(dev, a_tile(r, b), col_b[:size_r], [ev, *col_reads[b]], reorder=False)
-
-    for dev in devs:
-        compute(dev, "bulk", dev.syrk_out.zero_)
 
     for b in range(num_blocks):
         # 1. Each GPU loads column b from its first block-row >= b down. Every load is enqueued (and recorded in
@@ -333,7 +313,8 @@ def par_lauum_lower(
     block_sizes
         Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Each GPU needs buffers of
         ``n * max(block_sizes)`` elements: 2 out of core (4 with ``double_buffer``), 1 in core; and two tiles of
-        ``max(block_sizes) ** 2`` elements, plus one more out of core with ``write_opposite``.
+        ``max(block_sizes) ** 2`` elements (for blocks of 1, the work tile has 2 elements), plus one more out of
+        core with ``write_opposite``.
     devices
         CUDA device indices. Block-rows are dealt to them round robin.
     write_opposite

@@ -244,7 +244,7 @@ if __name__ == "__main__":
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# The multi-GPU schedule, run on the CPU with a simulated runtime and CPU stand-ins for the column-major kernels
+# The multi-GPU schedule, run on the CPU with a simulated runtime and a CPU stand-in for lauum_cuda
 # ---------------------------------------------------------------------------------------------------------------
 
 
@@ -257,32 +257,6 @@ def _write_triangle(c, value, upper):
     mask = torch.ones_like(c, dtype=torch.bool)
     mask = mask.triu() if upper else mask.tril()
     c.copy_(torch.where(mask, value, c))
-
-
-def _sim_syrk(A, lda, C, ldc, alpha, beta, upper, transpose, n, k):
-    a = _cm(A, k, n, lda).T if transpose else _cm(A, n, k, lda)
-    c = _cm(C, n, n, ldc)
-    value = alpha * a @ a.T if beta == 0 else alpha * a @ a.T + beta * c  # beta == 0: C is not read
-    _write_triangle(c, value, upper)
-
-
-def _sim_trmm(A, B, C, left, upper, transpose, unitriangular, alpha, m, n, lda, ldb, ldc):
-    ka = m if left else n
-    a = _cm(A, ka, ka, lda)
-    a = a.triu() if upper else a.tril()
-    if unitriangular:
-        a.diagonal().fill_(1)
-    if transpose:
-        a = a.T
-    b = _cm(B, m, n, ldb).clone()
-    _cm(C, m, n, ldc).copy_(alpha * (a @ b if left else b @ a))
-
-
-def _sim_gemm(A, lda, transa, B, ldb, transb, C, ldc, m, n, k, alpha, beta):
-    a = _cm(A, k, m, lda).T if transa else _cm(A, m, k, lda)
-    b = _cm(B, n, k, ldb).T if transb else _cm(B, k, n, ldb)
-    c = _cm(C, m, n, ldc)
-    c.copy_(alpha * a @ b if beta == 0 else alpha * a @ b + beta * c)
 
 
 def _sim_lauum(n, A, lda, B, ldb, lower):
@@ -306,13 +280,10 @@ class TestSimulatedLauumSchedule:
     def sim_kernels(self, monkeypatch):
         import falkon.ooc_ops.parallel_lauum as pl
 
-        monkeypatch.setattr(pl, "cublas_syrk", _sim_syrk)
-        monkeypatch.setattr(pl, "cublas_trmm", _sim_trmm)
-        monkeypatch.setattr(pl, "cublas_gemm", _sim_gemm)
         monkeypatch.setattr(pl, "lauum_cuda", _sim_lauum)
 
     @staticmethod
-    def run(n, block_sizes, num_devices, order, write_opposite, in_core, seed, runtime_cls=None):
+    def run(n, block_sizes, num_devices, order, write_opposite, in_core, seed, runtime_cls=None, double_buffer=True):
         from falkon.ooc_ops.parallel_lauum import _lauum_schedule
         from falkon.tests.test_ooc_potrf import SimRuntime
 
@@ -323,17 +294,23 @@ class TestSimulatedLauumSchedule:
         A0 = A.clone()
         expected = A0.tril().T @ A0.tril()
         rt = (runtime_cls or SimRuntime)(1 if in_core else num_devices, seed=seed)
-        _lauum_schedule(A, block_sizes, rt, write_opposite=write_opposite, in_core=in_core)
+        _lauum_schedule(
+            A, block_sizes, rt, write_opposite=write_opposite, in_core=in_core, double_buffer=double_buffer
+        )
         rt.finish()
         return A, A0, expected
 
     @pytest.mark.parametrize("n,block_sizes,num_devices", CONFIGS)
     @pytest.mark.parametrize("order", ["F", "C"])
     @pytest.mark.parametrize("write_opposite", [False, True], ids=["overwrite", "write_opposite"])
-    @pytest.mark.parametrize("in_core", [False, True], ids=["ooc", "in_core"])
-    def test_random_orders(self, n, block_sizes, num_devices, order, write_opposite, in_core):
+    @pytest.mark.parametrize(
+        "in_core,double_buffer", [(False, False), (False, True), (True, False)], ids=["ooc", "ooc-2buf", "in_core"]
+    )
+    def test_random_orders(self, n, block_sizes, num_devices, order, write_opposite, in_core, double_buffer):
         for seed in range(4):
-            A, A0, expected = self.run(n, block_sizes, num_devices, order, write_opposite, in_core, seed)
+            A, A0, expected = self.run(
+                n, block_sizes, num_devices, order, write_opposite, in_core, seed, double_buffer=double_buffer
+            )
             if write_opposite:
                 torch.testing.assert_close(A.triu(), expected.triu(), rtol=1e-12, atol=1e-12)
                 torch.testing.assert_close(A.tril(-1), A0.tril(-1), rtol=0, atol=0)
@@ -342,7 +319,8 @@ class TestSimulatedLauumSchedule:
                 torch.testing.assert_close(A.triu(1), A0.triu(1), rtol=0, atol=0)
 
     @pytest.mark.parametrize("order", ["F", "C"])
-    def test_simulator_catches_missing_waits(self, order):
+    @pytest.mark.parametrize("double_buffer", [False, True])
+    def test_simulator_catches_missing_waits(self, order, double_buffer):
         """without the waits between streams and GPUs the simulated runs go wrong"""
         from falkon.tests.test_ooc_potrf import SimRuntime
 
@@ -353,8 +331,68 @@ class TestSimulatedLauumSchedule:
         failures = 0
         for seed in range(5):
             A, _, expected = self.run(
-                100, [17, 17, 17, 17, 16, 16], 2, order, False, False, seed, runtime_cls=NoWaitRuntime
+                100, [17, 17, 17, 17, 16, 16], 2, order, False, False, seed, runtime_cls=NoWaitRuntime,
+                double_buffer=double_buffer,
             )
             if not torch.allclose(A.tril(), expected.tril(), rtol=1e-12, atol=1e-12):
                 failures += 1
         assert failures == 5
+
+
+class _TimedEvent:
+    def __init__(self, time):
+        self.time = time
+
+
+class TimingRuntime:
+    """Runtime stand-in that runs nothing and tracks when each stream would be busy.
+
+    Copies take ``numel * copy_cost``, kernels ``kernel_cost``; a stream runs its work in order, and waiting on an
+    event delays it until the event's time. ``makespan`` is when the last stream ends.
+    """
+
+    def __init__(self, num_devices, copy_cost, kernel_cost):
+        from falkon.ooc_ops.ooc_potrf import _ROLES
+
+        self.num_devices = num_devices
+        self.copy_cost, self.kernel_cost = copy_cost, kernel_cost
+        self._roles = [{r: [0.0] for r in _ROLES} for _ in range(num_devices)]  # one-element list: the clock
+
+    def streams(self, d):
+        return self._roles[d]
+
+    def alloc(self, d, numel, dtype):
+        return torch.zeros(numel, dtype=dtype)
+
+    def launch(self, d, stream, fn):
+        stream[0] += self.kernel_cost
+
+    def copy(self, d, stream, dst, src):
+        stream[0] += dst.numel() * self.copy_cost
+
+    def record(self, stream):
+        return _TimedEvent(stream[0])
+
+    def wait(self, d, stream, ev):
+        stream[0] = max(stream[0], ev.time)
+
+    def makespan(self):
+        return max(s[0] for roles in self._roles for s in roles.values())
+
+
+@pytest.mark.parametrize("num_devices", [1, 2])
+@pytest.mark.parametrize("write_opposite", [False, True])
+def test_double_buffering_overlaps_loads(num_devices, write_opposite):
+    """Out of core, with loads about as long as the computations, double buffering shortens the schedule."""
+    from falkon.ooc_ops.parallel_lauum import _lauum_schedule
+
+    n, block_sizes = 120, [15] * 8
+    times = {}
+    for double_buffer in (False, True):
+        rt = TimingRuntime(num_devices, copy_cost=1.0, kernel_cost=15.0 * 105)  # a 105 x 15 column r: 1575
+        _lauum_schedule(
+            torch.zeros(n, n), block_sizes, rt, write_opposite=write_opposite, in_core=False,
+            double_buffer=double_buffer,
+        )
+        times[double_buffer] = rt.makespan()
+    assert times[True] < 0.85 * times[False], times

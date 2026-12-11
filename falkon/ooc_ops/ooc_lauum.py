@@ -14,57 +14,9 @@ from .parallel_lauum import par_lauum_lower
 __all__ = ("gpu_lauum",)
 
 
-def _parallel_lauum_runner(A, write_opposite: bool, gpu_info, double_buffer: Optional[bool] = None):
-    """Chooses the block sizes and runs ``par_lauum_lower``.
-
-    ``double_buffer`` (out of core only): two GPU buffers per column of tiles, so that loads overlap computation. It
-    doubles the memory for columns; ``None`` uses it unless that makes the blocks smaller.
-    """
-    if not (is_f_contig(A) or is_contig(A)):
-        raise NotImplementedError("Parallel LAUUM is only implemented for contiguous matrices")
-
-    N = A.shape[0]
-    dt = A.dtype
-    dts = sizeof_dtype(dt)
-    if A.is_cuda:  # In-core
-        sync_current_stream(A.device)
-        gpu_info = [g for g in gpu_info if g.Id == A.device.index]
-    if len(gpu_info) < 1:
-        raise ValueError("Parallel LAUUM can only run when a GPU is available.")
-    avail_ram = min([g.actual_free_mem for g in gpu_info]) / dts
-
-    def max_block_size(columns: int, tiles: int) -> int:
-        """Largest B with columns * N * B + tiles * B^2 <= avail_ram"""
-        return int(solve_quad(a=tiles, b=columns * N, c=-avail_ram))
-
-    if A.is_cuda:
-        # One column of blocks (column r is read from A) and two blocks. All computations on the device where the
-        # data is stored: no multi-GPU support.
-        caps = {False: max_block_size(columns=1, tiles=2)}
-        double_buffer = False
-    else:
-        # Two columns of blocks (four with double buffering), two blocks, and one more block with write_opposite to
-        # reorder tiles stored transposed.
-        tiles = 3 if write_opposite else 2
-        caps = {False: max_block_size(2, tiles), True: max_block_size(4, tiles)}
-        if double_buffer is None:
-            double_buffer = calc_block_sizes3(caps[True], len(gpu_info), N) == calc_block_sizes3(
-                caps[False], len(gpu_info), N
-            )
-    if caps[double_buffer] < 1:
-        raise RuntimeError(
-            f"Cannot run parallel LAUUM with minimum available memory of {avail_ram * dts / 2**20:.2f}MB"
-        )
-    block_sizes = calc_block_sizes3(caps[double_buffer], len(gpu_info), N)
-
-    par_lauum_lower(
-        A,
-        block_sizes,
-        devices=[g.Id for g in gpu_info],
-        write_opposite=write_opposite,
-        double_buffer=double_buffer,
-    )
-    return A
+def lauum_max_block_size(n: int, columns: int, tiles: int, avail_ram: int) -> int:
+    """Largest B with columns * N * B + tiles * B^2 <= avail_ram"""
+    return int(solve_quad(a=tiles, b=columns * n, c=-avail_ram))
 
 
 def gpu_lauum(
@@ -103,6 +55,11 @@ def gpu_lauum(
         opt = FalkonOptions()
     if not overwrite:
         A = copy_same_stride(A, pin_memory=True)
+    if not (is_f_contig(A) or is_contig(A)):
+        raise NotImplementedError("LAUUM is only implemented for contiguous matrices")
+
+    double_buffer = True
+
     # TODO: There is a helper function in mmv_ops for this.
     gpu_info = [v for k, v in devices.get_device_info(opt).items() if k >= 0]
     for g in gpu_info:
@@ -115,8 +72,41 @@ def gpu_lauum(
         A = A.T
         transposed = True
 
-    # The parallel runner chooses based on the contiguity pattern of the inputs.
-    _parallel_lauum_runner(A, write_opposite, gpu_info)
+    N = A.shape[0]
+    dts = sizeof_dtype(A.dtype)
+    if A.is_cuda:  # In-core
+        sync_current_stream(A.device)
+        gpu_info = [g for g in gpu_info if g.Id == A.device.index]
+    if len(gpu_info) < 1:
+        raise ValueError("Parallel LAUUM can only run when a GPU is available.")
+
+    if A.is_cuda:
+        # One column of blocks (column r is read from A) and two blocks.
+        # All computations on the device where the data is stored.
+        avail_ram = gpu_info.actual_free_mem / dts
+        max_bs = lauum_max_block_size(n=N, columns=1, tiles=2, avail_ram=avail_ram)
+        double_buffer = False
+    else:
+        # Two columns of blocks (four with double buffering), two blocks, and one more block with write_opposite to
+        # reorder tiles stored transposed.
+        avail_ram = min([g.actual_free_mem for g in gpu_info]) / dts
+        tiles = 3 if write_opposite else 2
+        db_max_bs = lauum_max_block_size(N, 4, tiles, avail_ram)
+        nodb_max_bs = lauum_max_block_size(N, 2, tiles, avail_ram)
+        max_bs = db_max_bs if double_buffer else nodb_max_bs
+    if max_bs < 1:
+        raise RuntimeError(
+            f"Cannot run parallel LAUUM with minimum available memory of {avail_ram * dts / 2**20:.2f}MB"
+        )
+    block_sizes = calc_block_sizes3(max_bs, len(gpu_info), N)
+
+    par_lauum_lower(
+        A,
+        block_sizes,
+        devices=[g.Id for g in gpu_info],
+        write_opposite=write_opposite,
+        double_buffer=double_buffer,
+    )
 
     if transposed:
         A = A.T
