@@ -1,5 +1,3 @@
-from typing import Optional
-
 import torch
 
 from falkon.options import FalkonOptions
@@ -24,7 +22,7 @@ def gpu_lauum(
     upper: bool,
     overwrite: bool = True,
     write_opposite: bool = False,
-    opt: Optional[FalkonOptions] = None,
+    opt: FalkonOptions | None = None,
 ):
     """
     Parameters

@@ -274,9 +274,7 @@ class TestSimulatedLauumSchedule:
         A0 = A.clone()
         expected = A0.tril().T @ A0.tril()
         rt = (runtime_cls or SimRuntime)(1 if in_core else num_devices, seed=seed)
-        _lauum_schedule(
-            A, block_sizes, rt, write_opposite=write_opposite, in_core=in_core, double_buffer=double_buffer
-        )
+        _lauum_schedule(A, block_sizes, rt, write_opposite=write_opposite, in_core=in_core, double_buffer=double_buffer)
         rt.finish()
         return A, A0, expected
 
@@ -311,7 +309,14 @@ class TestSimulatedLauumSchedule:
         failures = 0
         for seed in range(5):
             A, _, expected = self.run(
-                100, [17, 17, 17, 17, 16, 16], 2, order, False, False, seed, runtime_cls=NoWaitRuntime,
+                100,
+                [17, 17, 17, 17, 16, 16],
+                2,
+                order,
+                False,
+                False,
+                seed,
+                runtime_cls=NoWaitRuntime,
                 double_buffer=double_buffer,
             )
             if not torch.allclose(A.tril(), expected.tril(), rtol=1e-12, atol=1e-12):
@@ -371,7 +376,11 @@ def test_double_buffering_overlaps_loads(num_devices, write_opposite):
     for double_buffer in (False, True):
         rt = TimingRuntime(num_devices, copy_cost=1.0, kernel_cost=15.0 * 105)  # a 105 x 15 column r: 1575
         _lauum_schedule(
-            torch.zeros(n, n), block_sizes, rt, write_opposite=write_opposite, in_core=False,
+            torch.zeros(n, n),
+            block_sizes,
+            rt,
+            write_opposite=write_opposite,
+            in_core=False,
             double_buffer=double_buffer,
         )
         times[double_buffer] = rt.makespan()

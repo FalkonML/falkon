@@ -15,8 +15,16 @@ from falkon.tests.gen_random import gen_random_pd
 from falkon.utils import decide_cuda, device_copy
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.tensor_helpers import move_tensor
-from falkon.ooc_ops.ooc_potrf import _ROLES, MeasuredHardware, _block_owners, _potrf_schedule, gpu_cholesky, ic_potrf, ooc_potrf, timed_block_sizes
-
+from falkon.ooc_ops.ooc_potrf import (
+    _ROLES,
+    MeasuredHardware,
+    _block_owners,
+    _potrf_schedule,
+    gpu_cholesky,
+    ic_potrf,
+    ooc_potrf,
+    timed_block_sizes,
+)
 
 TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
 
@@ -132,11 +140,7 @@ class TestInCorePyTest:
         A, _, _ = make_problem(n=600, dtype=dtype, order="F", upper=upper)
         A[437, 437] = -1e4
         with pytest.raises(RuntimeError, match="leading minor of order 438 is not positive definite"):
-            ic_potrf(
-                A,
-                upper=upper,
-                device=torch.cuda.current_device()
-            )
+            ic_potrf(A, upper=upper, device=torch.cuda.current_device())
 
 
 @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
@@ -211,7 +215,7 @@ class TestOutOfCorePyTest:
                 overwrite=overwrite,
                 input_device="cpu",
                 opt=opt,
-                extra_mem=extra_too_low
+                extra_mem=extra_too_low,
             )
         # 2. Correct extra mem passes
         A, chol_ref, other_tri = make_problem(n=n, dtype=dtype, order=order, upper=upper)
@@ -225,10 +229,13 @@ class TestOutOfCorePyTest:
             opt=opt,
         )
 
-    @pytest.mark.parametrize("num_gpus", [
-        pytest.param(1, marks=pytest.mark.skipif(torch.cuda.device_count() < 1, reason="Needs 1 GPUs.")),
-        pytest.param(2, marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Needs 2 GPUs.")),
-    ])
+    @pytest.mark.parametrize(
+        "num_gpus",
+        [
+            pytest.param(1, marks=pytest.mark.skipif(torch.cuda.device_count() < 1, reason="Needs 1 GPUs.")),
+            pytest.param(2, marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Needs 2 GPUs.")),
+        ],
+    )
     def test_not_positive_definite(self, num_gpus, dtype, overwrite):
         A, _, _ = make_problem(n=600, dtype=dtype, order="F", upper=False)
         A[437, 437] = -1e4
@@ -385,12 +392,7 @@ class TestSimulatedOOCScheduler:
         for seed in range(5):
             A, chol_ref, other_tri = make_problem(100, seed=seed)
             try:
-                _potrf_schedule(
-                    A,
-                    [17, 17, 17, 17, 16, 16],
-                    NoWaitRuntime(2, seed=seed),  # type: ignore
-                    2
-                )
+                _potrf_schedule(A, [17, 17, 17, 17, 16, 16], NoWaitRuntime(2, seed=seed), 2)  # type: ignore
                 assert_factorized(A, chol_ref, other_tri, is_upper=False, other_zeroed=False)
             except (AssertionError, RuntimeError):
                 failures += 1
@@ -411,32 +413,20 @@ class TestOOCDispatcher:
     )
     def test_choose_block_sizes_a100(self, n, num_devices, dtype, num_blocks):
         """block counts measured to be the fastest on A100s"""
-        block_sizes = timed_block_sizes(
-            n, num_devices, dtype, n, self.A100[dtype], work_slots=2
-        )
+        block_sizes = timed_block_sizes(n, num_devices, dtype, n, self.A100[dtype], work_slots=2)
         assert len(block_sizes) == num_blocks
         assert sum(block_sizes) == n
 
     def test_choose_block_sizes_limits(self):
-        block_sizes = timed_block_sizes(
-            50000, 4, torch.float32, 2000, self.A100[torch.float32], work_slots=2
-        )
+        block_sizes = timed_block_sizes(50000, 4, torch.float32, 2000, self.A100[torch.float32], work_slots=2)
         assert max(block_sizes) <= 2000
         assert len(block_sizes) % 4 == 0
         assert sum(block_sizes) == 50000
-        assert timed_block_sizes(
-            3, 4, torch.float32, 3, self.A100[torch.float32], work_slots=2
-        ) == [1, 1, 1]
-        assert timed_block_sizes(
-            900, 1, torch.float64, 900, self.A100[torch.float64], work_slots=2
-        ) == [900]
+        assert timed_block_sizes(3, 4, torch.float32, 3, self.A100[torch.float32], work_slots=2) == [1, 1, 1]
+        assert timed_block_sizes(900, 1, torch.float64, 900, self.A100[torch.float64], work_slots=2) == [900]
 
     def test_choose_block_sizes_follows_hardware(self):
         """slower copies, relative to computation, call for larger tiles"""
-        fast = timed_block_sizes(
-            50000, 2, torch.float32, 50000, MeasuredHardware(20e12, 50e9), work_slots=2
-        )
-        slow  = timed_block_sizes(
-            50000, 2, torch.float32, 50000, MeasuredHardware(20e12, 5e9), work_slots=2
-        )
+        fast = timed_block_sizes(50000, 2, torch.float32, 50000, MeasuredHardware(20e12, 50e9), work_slots=2)
+        slow = timed_block_sizes(50000, 2, torch.float32, 50000, MeasuredHardware(20e12, 5e9), work_slots=2)
         assert len(slow) < len(fast)
