@@ -4,9 +4,9 @@ Computes ``L^T L`` for the lower triangle ``L`` of the input, as ``gpu_lauum(...
 answer two questions:
 
 1. Are the block sizes sensible? Today the runner derives a memory cap from the free GPU memory, and
-   ``calc_block_sizes3`` then splits the matrix into blocks of about 7000 rows (the hardcoded preferred size), below
-   that cap. ``--block-size`` overrides the preferred size (the memory cap still applies) and ``auto`` keeps the
-   runner's choice. Every row prints the memory cap and the block sizes actually used.
+   ``calc_block_sizes3`` then splits the matrix into blocks of about 7000 rows (5000 in F order: the preferred
+   size), below that cap. ``--block-size`` overrides the preferred size (the memory cap still applies) and ``auto``
+   keeps the runner's choice. Every row prints the memory cap and the block sizes actually used.
 2. Is the in-core path worth having, and is the out-of-core path the right choice when the matrix would fit on one
    GPU? Modes:
      incore   the matrix lives on GPU 0 (the runner then uses that GPU only)
@@ -170,8 +170,9 @@ def lauum_overrides(num_gpus: int, block_size, double_buffer: str, record: dict)
     """Run ``gpu_lauum`` on the first ``num_gpus`` GPUs, with the given block size and double buffering, and record
     the memory cap, the blocks and the double buffering it used.
 
-    Block size ``auto`` keeps ``calc_block_sizes3`` (blocks of about 7000, below the memory cap); an integer splits
-    the matrix evenly into blocks of at most that size, still below the memory cap, with a multiple of the GPU count.
+    Block size ``auto`` keeps ``calc_block_sizes3`` (blocks of about 7000, 5000 in F order, below the memory cap); an
+    integer splits the matrix evenly into blocks of at most that size, still below the memory cap, with a multiple of
+    the GPU count.
     Double buffering ``on`` / ``off`` overrides ``gpu_lauum``'s choice, after it has chosen the blocks: forcing it
     ``on`` when ``gpu_lauum`` would not use it may exceed the memory available.
     """
@@ -179,9 +180,9 @@ def lauum_overrides(num_gpus: int, block_size, double_buffer: str, record: dict)
     orig_par_lauum = ooc_lauum.par_lauum_lower
     orig_device_info = ooc_lauum.devices.get_device_info
 
-    def block_sizes(max_block_size, num_devices, num_rows):
+    def block_sizes(max_block_size, num_devices, num_rows, **kwargs):
         if block_size == "auto":
-            bs = orig_block_sizes(max_block_size, num_devices, num_rows)
+            bs = orig_block_sizes(max_block_size, num_devices, num_rows, **kwargs)
         else:
             bs = calc_block_sizes(min(block_size, max_block_size), num_devices, num_rows, 1)
         record.update(max_block_size=max_block_size, block_sizes=bs)
