@@ -442,7 +442,9 @@ def print_summary(results):
             auto = [r for r in mrows if r["block_size"] == "auto" and r["double_buffer"] == "auto"]
             if auto and auto[0] is not best:
                 a = auto[0]
-                line += f" | auto {a['best']:8.3f}s, bs={max(a['block_sizes'])} ({a['best'] / best['best']:.2f}x the best)"
+                line += (
+                    f" | auto {a['best']:8.3f}s, bs={max(a['block_sizes'])} ({a['best'] / best['best']:.2f}x the best)"
+                )
             print(line)
         pinned1 = best_by_mode.get(("pinned", 1))
         for other in ("staged", "incore"):
@@ -537,7 +539,12 @@ def profile_run(args):
     from torch.profiler import ProfilerActivity, profile
 
     n, dtype_name, order, mode, G, bs, db = (
-        args.n[0], args.dtype[0], args.order[0], args.modes[0], args.gpus[0], args.block_size[0],
+        args.n[0],
+        args.dtype[0],
+        args.order[0],
+        args.modes[0],
+        args.gpus[0],
+        args.block_size[0],
         args.double_buffer[0],
     )
     if mode in SINGLE_GPU_MODES:
@@ -549,8 +556,10 @@ def profile_run(args):
         raise SystemExit(f"lauum_cuda overflows its int32 indices for n > {KERNEL_MAX_N}")
     A = alloc(n, dtype, order, "cuda:0" if mode in GPU_RESIDENT_MODES else "cpu")
     fill(A, args.seed)
-    checker = None if args.no_check or mode == "ref-mm" else Checker(
-        A, args.write_opposite, args.probes, args.chunk, args.seed + 1
+    checker = (
+        None
+        if args.no_check or mode == "ref-mm"
+        else Checker(A, args.write_opposite, args.probes, args.chunk, args.seed + 1)
     )
     record = {}
     fn = make_runner(mode, G, bs, args.write_opposite, max_gpu_mem, record, db)

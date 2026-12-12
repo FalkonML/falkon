@@ -345,9 +345,7 @@ def profile_run(args, G):
         f"n={n} {dtype_name} gpus={G} blocks={len(bs)} (size {max(bs)}) work_slots={ws} streams={mode}; "
         f"memory budget {budget * dtype.itemsize / 2**30:.2f}GB per GPU"
     )
-    runs = {
-        "torch": functools.partial(ooc_potrf, block_sizes=bs, devices=devices, work_slots=ws, stream_mode=mode)
-    }
+    runs = {"torch": functools.partial(ooc_potrf, block_sizes=bs, devices=devices, work_slots=ws, stream_mode=mode)}
     if not args.no_cpp:
         runs["cpp"] = functools.partial(run_cpp, block_sizes=bs, devices=devices)
 

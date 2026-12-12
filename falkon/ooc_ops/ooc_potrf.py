@@ -6,7 +6,8 @@ import itertools
 import math
 import time
 import warnings
-from typing import Any, Callable, Dict, List, Literal, Sequence
+from typing import Any, Literal
+from collections.abc import Callable, Sequence
 
 import torch
 from torch.profiler import record_function
@@ -64,7 +65,7 @@ class _CudaRuntime:
     def num_devices(self) -> int:
         return len(self.devices)
 
-    def streams(self, d: int) -> Dict[str, torch.cuda.Stream]:
+    def streams(self, d: int) -> dict[str, torch.cuda.Stream]:
         return self._roles[d]
 
     def alloc(self, d: int, numel: int, dtype: torch.dtype) -> torch.Tensor:
@@ -98,7 +99,7 @@ class _CudaRuntime:
                 s.synchronize()
 
 
-def _potrf_tile(t: torch.Tensor, scratch: torch.Tensor, i: int, infos: List) -> None:
+def _potrf_tile(t: torch.Tensor, scratch: torch.Tensor, i: int, infos: list) -> None:
     info = torch.empty((), dtype=torch.int32, device=t.device)
     torch.linalg.cholesky_ex(t, out=(scratch, info))  # reads the lower triangle only; no host sync
     t.triu_(1).add_(scratch)  # write the factor, keep the strict upper triangle
@@ -122,7 +123,7 @@ def _update_tile(t: torch.Tensor, Lb: torch.Tensor, Ly: torch.Tensor, scratch: t
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def _block_owners(num_blocks: int, num_devices: int) -> List[int]:
+def _block_owners(num_blocks: int, num_devices: int) -> list[int]:
     """GPU owning each block-row, dealt back and forth: ``0, 1, ..., G-1, G-1, ..., 1, 0, 0, 1, ...``.
 
     Row ``b`` receives about ``b^2 / 2`` tile updates, so with ``b % G`` the last GPU of every round of ``G`` rows
@@ -146,7 +147,7 @@ class PotrfGPUState:
         ]
         # Ring of buffers for the trailing-update tiles that are not kept on the GPU.
         self.work = rt.alloc(dev, work_slots * tile_numel, dtype)
-        self.work_free: List[Any] = [None] * work_slots  # event after which a work slot may be overwritten
+        self.work_free: list[Any] = [None] * work_slots  # event after which a work slot may be overwritten
         self.next_slot = 0
         # One scratch tile per compute role (the roles may run concurrently).
         self.scratch = {role: rt.alloc(dev, tile_numel, dtype) for role in ("crit", "bulk")}
@@ -163,8 +164,8 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     Algorithm
     ---------
     Right-looking tiled Cholesky with one step of look-ahead. Each block-row is owned by one GPU, which performs every
-    update of the tiles in that row. Rows are dealt to the GPUs back and forth (see ``_block_owners``), which balances the
-    work better than the C++ kernel's ``b % num_gpus``. At step ``i``:
+    update of the tiles in that row. Rows are dealt to the GPUs back and forth (see ``_block_owners``), which
+    balances the work better than the C++ kernel's ``b % num_gpus``. At step ``i``:
 
     1. TRSM: the owner of each row ``b > i`` computes ``L[b, i] = A[b, i] L[i, i]^-T`` and writes it to host.
     2. Each GPU fetches the tiles ``L[y, i]`` it needs from the other GPUs (through host memory).
@@ -180,8 +181,8 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     on the GPUs, never on the host, so the host can enqueue the whole factorization ahead of the GPUs. All GPU memory,
     scratch space included, is allocated up front and reused only after events say its previous contents are no longer
     needed: memory use does not grow with the amount of queued work, and the caching allocator never has to free memory
-    (``cudaFree`` synchronizes the device). Every event is recorded before anything waits on it, and the enqueue order is
-    a valid sequential order of the algorithm, so the schedule cannot deadlock.
+    (``cudaFree`` synchronizes the device). Every event is recorded before anything waits on it,
+    and the enqueue order is a valid sequential order of the algorithm, so the schedule cannot deadlock.
     """
     tot_tiles = len(block_sizes)
     G = min(rt.num_devices, tot_tiles)  # extra GPUs would have no rows
@@ -190,7 +191,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     owner = _block_owners(tot_tiles, G)
     rows = [[b for b in range(tot_tiles) if owner[b] == d] for d in range(G)]
     devs = [PotrfGPUState(rt, d, tot_tiles, tile_numel, work_slots, A.dtype) for d in range(G)]
-    infos: List = []
+    infos: list = []
     # (b, j) -> event after the latest write of tile (b, j) to host memory
     host_ready: dict[tuple[int, int], torch.cuda.Event] = {}
 
@@ -239,13 +240,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
         store(dev, "d2h_crit", t, ev, i, i)
 
     def trailing_update(
-        dev: PotrfGPUState,
-        role: str,
-        t: torch.Tensor,
-        t_ready: torch.cuda.Event,
-        b: int,
-        y: int,
-        i: int
+        dev: PotrfGPUState, role: str, t: torch.Tensor, t_ready: torch.cuda.Event, b: int, y: int, i: int
     ) -> torch.cuda.Event:
         """t -= L[b, i] @ L[y, i]^T"""
         fn = functools.partial(
@@ -371,25 +366,22 @@ def dispatch_potrf(
                 "Use ``chol_placement=auto`` to suppress this warning."
             )
         return input_device.index
-    if num_devices == 1 and avail_mem > n ** 2 and chol_placement != "ooc":
-        return max(gpu_info, key=lambda g: g.actual_free_mem).Id # type: ignore
+    if num_devices == 1 and avail_mem > n**2 and chol_placement != "ooc":
+        return max(gpu_info, key=lambda g: g.actual_free_mem).Id  # type: ignore
     if chol_placement == "ic":
-        return max(gpu_info, key=lambda g: g.actual_free_mem).Id # type: ignore
+        return max(gpu_info, key=lambda g: g.actual_free_mem).Id  # type: ignore
     # 2. OOC tile size
     # Max OOC block size: each GPU holds 2 full columns, `work_slots` work tiles and 2 scratch tiles.
     max_block_size = int(solve_quad(a=work_slots + 2, b=2 * n, c=-avail_mem))
     if max_block_size < 1:
         raise RuntimeError(
-            f"Cannot run parallel POTRF with minimum "
-            f"available memory of {avail_mem * el_size / 2**20:.2f}MB"
+            f"Cannot run parallel POTRF with minimum " f"available memory of {avail_mem * el_size / 2**20:.2f}MB"
         )
     if measure_hardware:
         hardware = measure_potrf_hardware(
             tuple(range(torch.cuda.device_count())), dtype=dtype, size=min(4096, max_block_size)
         )
-        return timed_block_sizes(
-            n, num_devices, dtype, max_block_size, hardware, work_slots
-        )
+        return timed_block_sizes(n, num_devices, dtype, max_block_size, hardware, work_slots)
     else:
         default_block_size = 5000
         min_num_blocks = int(math.ceil(n / default_block_size))
@@ -403,7 +395,7 @@ def timed_block_sizes(
     max_block_size: int,
     hw: MeasuredHardware,
     work_slots: int = 2,
-) -> List[int]:
+) -> list[int]:
     """Block sizes for ``parallel_potrf`` that minimize an estimate of its run time.
 
     Few large blocks leave GPUs idle while they wait for each other; many small ones make the host thread, which
@@ -471,10 +463,8 @@ def _round_log(x: float, steps_per_octave: int = 4) -> float:
     return 2 ** (round(steps_per_octave * math.log2(x)) / steps_per_octave)
 
 
-@functools.lru_cache(maxsize=None)
-def measure_potrf_hardware(
-    devices: tuple[int, ...], dtype: torch.dtype, size: int = 4096
-) -> MeasuredHardware:
+@functools.cache
+def measure_potrf_hardware(devices: tuple[int, ...], dtype: torch.dtype, size: int = 4096) -> MeasuredHardware:
     """Measures the GEMM throughput and the host-GPU bandwidth of ``devices``, in about 0.1s.
 
     The slowest GPU counts. Copies run on every GPU in both directions at once, as during the factorization. Each
@@ -634,8 +624,7 @@ def ic_potrf(A: torch.Tensor, upper: bool, device: int):
 
         # Run cholesky
         cusolver_potrf(
-            A=Agpu, workspace=potrf_wspace, workspace_size=potrf_bsize,
-            info=dev_info, upper=upper, n=n, lda=n
+            A=Agpu, workspace=potrf_wspace, workspace_size=potrf_bsize, info=dev_info, upper=upper, n=n, lda=n
         )
         if int(dev_info) != 0:
             raise RuntimeError(
@@ -717,10 +706,7 @@ def gpu_cholesky(
     gpu_info = [v for k, v in get_device_info(opt).items() if k >= 0]
     for g in gpu_info:
         slack = 0.95
-        g.actual_free_mem = max(0, min(  # type: ignore
-            (g.free_memory - 300 * 2**20) * slack,
-            opt.max_gpu_mem * slack
-        ))
+        g.actual_free_mem = max(0, min((g.free_memory - 300 * 2**20) * slack, opt.max_gpu_mem * slack))  # type: ignore
 
     # Decide which version of the algo we run: can be in-core or parallel.
     dispatch_out = dispatch_potrf(
@@ -730,7 +716,7 @@ def gpu_cholesky(
         gpu_info=gpu_info,
         dtype=A.dtype,
         measure_hardware=opt.measure_hw,
-        work_slots=2
+        work_slots=2,
     )
     if isinstance(dispatch_out, int):
         if opt.debug:

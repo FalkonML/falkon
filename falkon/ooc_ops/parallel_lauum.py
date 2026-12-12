@@ -3,7 +3,7 @@
 import collections
 import functools
 import itertools
-from typing import Sequence
+from collections.abc import Sequence
 
 import torch
 

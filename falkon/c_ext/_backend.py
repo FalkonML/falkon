@@ -13,7 +13,6 @@ import os
 import shutil
 import warnings
 from subprocess import DEVNULL, call
-from typing import Optional
 
 import torch
 import torch.cuda
@@ -71,7 +70,7 @@ def torch_version():
     return [int(v) for v in split_version]
 
 
-def lib_from_oserror(exc: OSError) -> Optional[str]:
+def lib_from_oserror(exc: OSError) -> str | None:
     e_str = str(exc)
     so_idx = e_str.index(".so")  # TODO: Platform specific code
     if so_idx <= 0:
