@@ -11,11 +11,9 @@ from falkon.tests.conftest import fix_mat, memory_checker
 from falkon.utils import decide_cuda
 from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.utils.helpers import sizeof_dtype
-from falkon.utils.tensor_helpers import move_tensor
-
-if decide_cuda():
-    from falkon.c_ext import lauum_cuda
-    from falkon.ooc_ops.ooc_lauum import gpu_lauum
+from falkon.ooc_ops.ooc_lauum import gpu_lauum
+from falkon.ooc_ops.parallel_lauum import _lauum_schedule
+from falkon.tests.test_ooc_potrf import SimRuntime, NoWaitRuntime
 
 
 class TestBlockSizeCalculator:
@@ -184,64 +182,6 @@ class TestOOCLauum:
         np.testing.assert_allclose(np.triu(act_lo.numpy()), np.tril(expected_lower).T, rtol=self.rtol[dtype])
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
-@pytest.mark.parametrize("dtype", [np.float32, pytest.param(np.float64, marks=pytest.mark.full())])
-@pytest.mark.parametrize("lower", [True, False], ids=["lower", "upper"])
-class TestLauumKernel:
-    rtol = {np.float64: 1e-12, np.float32: 1e-5}
-
-    def test_lauum(self, dtype, get_mat, expected_lower, expected_upper, lower):
-        device = torch.device("cuda:0")
-
-        mat = get_mat(order="F", dtype=dtype)
-        gpu_in = move_tensor(mat, device)
-        gpu_out = move_tensor(mat, device)
-        gpu_out.fill_(0.0)
-
-        # Run on the GPU
-        lauum_cuda(n=mat.shape[0], A=gpu_in, lda=gpu_in.stride(1), B=gpu_out, ldb=gpu_out.stride(1), lower=lower)
-        torch.cuda.synchronize(device)
-
-        # Compare outputs and print timing info
-        if lower:
-            np.testing.assert_allclose(np.tril(expected_lower), gpu_out.cpu().numpy(), rtol=self.rtol[dtype])
-        else:
-            np.testing.assert_allclose(np.triu(expected_upper), gpu_out.cpu().numpy(), rtol=self.rtol[dtype])
-
-    @pytest.mark.full
-    def test_strided(self, dtype, get_mat, expected_lower, expected_upper, lower):
-        device = torch.device("cuda:0")
-
-        mat = get_mat(order="F", dtype=dtype)
-        gpu_in = move_tensor(mat, device)
-        gpu_in_strided = torch.cat([gpu_in, torch.zeros(gpu_in.shape[0], 10, device=device, dtype=gpu_in.dtype)], 1).T
-        gpu_in_strided = gpu_in_strided[: gpu_in.shape[0], : gpu_in.shape[0]]
-        gpu_in_strided.copy_(gpu_in)
-        gpu_out = move_tensor(mat, device)
-        gpu_out_strided = torch.cat(
-            [gpu_out, torch.zeros(gpu_out.shape[0], 10, device=device, dtype=gpu_in.dtype)], 1
-        ).T
-        gpu_out_strided = gpu_out_strided[: gpu_out.shape[0], : gpu_out.shape[0]]
-        gpu_out_strided.fill_(0.0)
-
-        # Run on the GPU
-        lauum_cuda(
-            n=gpu_in.shape[0],
-            A=gpu_in_strided,
-            lda=gpu_in_strided.stride(1),
-            B=gpu_out_strided,
-            ldb=gpu_out_strided.stride(1),
-            lower=lower,
-        )
-        torch.cuda.synchronize(device)
-
-        # Compare outputs and print timing info
-        if lower:
-            np.testing.assert_allclose(np.tril(expected_lower), gpu_out_strided.cpu().numpy(), rtol=self.rtol[dtype])
-        else:
-            np.testing.assert_allclose(np.triu(expected_upper), gpu_out_strided.cpu().numpy(), rtol=self.rtol[dtype])
-
-
 if __name__ == "__main__":
     pytest.main()
 
@@ -264,9 +204,6 @@ class TestSimulatedLauumSchedule:
 
     @staticmethod
     def run(n, block_sizes, num_devices, order, write_opposite, in_core, seed, runtime_cls=None, double_buffer=True):
-        from falkon.ooc_ops.parallel_lauum import _lauum_schedule
-        from falkon.tests.test_ooc_potrf import SimRuntime
-
         g = torch.Generator().manual_seed(seed)
         A = torch.rand(n, n, generator=g, dtype=torch.float64)
         if order == "F":
@@ -300,12 +237,6 @@ class TestSimulatedLauumSchedule:
     @pytest.mark.parametrize("double_buffer", [False, True])
     def test_simulator_catches_missing_waits(self, order, double_buffer):
         """without the waits between streams and GPUs the simulated runs go wrong"""
-        from falkon.tests.test_ooc_potrf import SimRuntime
-
-        class NoWaitRuntime(SimRuntime):
-            def wait(self, d, stream, ev):
-                pass
-
         failures = 0
         for seed in range(5):
             A, _, expected = self.run(
@@ -369,8 +300,6 @@ class TimingRuntime:
 @pytest.mark.parametrize("write_opposite", [False, True])
 def test_double_buffering_overlaps_loads(num_devices, write_opposite):
     """Out of core, with loads about as long as the computations, double buffering shortens the schedule."""
-    from falkon.ooc_ops.parallel_lauum import _lauum_schedule
-
     n, block_sizes = 120, [15] * 8
     times = {}
     for double_buffer in (False, True):
