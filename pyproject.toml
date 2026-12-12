@@ -30,9 +30,10 @@ omit = [
 line-length = 120
 
 [tool.ruff]
-target-version = "py38"
+target-version = "py310"
 lint.ignore = [
     "B028", # No explicit `stacklevel` keyword argument found
+    "B905", # zip without explicit strict keyword
     "SIM108",
     "SIM116", # Disable Use a dictionary instead of consecutive `if` statements
     "SIM102", "SIM103", "SIM112", # flake8-simplify code styles
