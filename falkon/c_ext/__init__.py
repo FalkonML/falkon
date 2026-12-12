@@ -32,9 +32,6 @@ sparse_row_norm_sq = _make_lazy_cuda_func("sparse_square_norm")
 sparse_row_norm = _make_lazy_cuda_func("sparse_norm")
 sparse_bdot = _make_lazy_cuda_func("sparse_bdot")
 
-# Square norm with autograd
-square_norm = _make_lazy_cuda_func("square_norm")
-
 # Wrappers
 cusolver_potrf_buffer_size = _make_lazy_cuda_func("cusolver_potrf_buffer_size")
 cusolver_potrf = _make_lazy_cuda_func("cusolver_potrf")

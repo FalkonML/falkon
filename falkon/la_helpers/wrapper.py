@@ -110,5 +110,11 @@ def trsm(v: torch.Tensor, A: torch.Tensor, alpha: float, lower: int = 0, transpo
     return torch.linalg.solve_triangular(A, v, upper=upper, left=True)
 
 
-def square_norm(mat: torch.Tensor, dim: int, keepdim: bool | None = None) -> torch.Tensor:
-    return c_ext.square_norm(mat, dim, keepdim)
+def square_norm(mat: torch.Tensor, dim: int, keepdim: bool = False) -> torch.Tensor:
+    """Sum of squares of `mat` along dimension `dim`. Supports autograd.
+
+    Note that this allocates a temporary tensor of the same size as `mat`: callers which
+    plan their memory usage (e.g. through :meth:`falkon.kernels.Kernel.extra_mem`) must
+    account for it.
+    """
+    return mat.square().sum(dim=dim, keepdim=keepdim)

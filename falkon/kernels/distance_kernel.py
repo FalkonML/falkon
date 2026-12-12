@@ -49,9 +49,12 @@ def _distance_kernel_extra_mem(
     base = {
         "0": get_cublas_extra_mem() / sizeof_dtype(dtype),
     }
+    # `mat1 / sigma` and `mat2 / sigma`, plus the temporary allocated by `square_norm` on each
+    # of them (`x.square()`, freed right after the sum). The two temporaries are never alive at the same
+    # time, so the true peak is (nd + md) + max(nd, md): counting both keeps the estimate linear and safe.
     div_sigma = {
-        "nd": 1,
-        "md": 1,
+        "nd": 2,
+        "md": 2,
     }
     sq_norms = {
         "m": 1,
