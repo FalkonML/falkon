@@ -51,6 +51,18 @@ class CLAUUMOps:
 PANEL = 1024
 
 
+def _panels(n: int, panel: int):
+    """Bounds (i0, i1) of ceil(n / panel) panels of almost equal width (at most ``panel``) covering 0:n.
+
+    Even widths avoid a tail panel of a few rows: besides wasting a launch, a 1-row panel makes ``addmm`` treat its
+    1-row ``self`` as a bias and take cuBLASLt's fused bias path, which fails on such shapes
+    (CUBLAS_STATUS_EXECUTION_FAILED, then an illegal memory access or wrong results).
+    """
+    q = -(-n // panel)
+    bounds = [n * i // q for i in range(q + 1)]
+    return zip(bounds[:-1], bounds[1:])
+
+
 def _syrk(X: torch.Tensor, out: torch.Tensor, upper: bool, panel: int) -> None:
     """One triangle of out <- X^T X, the other set to zero.
 
@@ -58,8 +70,7 @@ def _syrk(X: torch.Tensor, out: torch.Tensor, upper: bool, panel: int) -> None:
     (q + 1) / (2q) of the full product. Each row panel of the output is a single matrix product into ``out``.
     """
     n = X.shape[1]
-    for i0 in range(0, n, panel):
-        i1 = min(i0 + panel, n)
+    for i0, i1 in _panels(n, panel):
         cols = slice(i0, n) if upper else slice(0, i1)
         torch.mm(X[:, i0:i1].mT, X[:, cols], out=out[i0:i1, cols])
     if upper:
@@ -76,12 +87,12 @@ def _trmm_gemm(col_r: torch.Tensor, col_b: torch.Tensor, size_r: int, tri: torch
     no panel has overwritten yet. The rest of the triangle of col_r[:size_r] goes into the second product, a GEMM.
     ``tri`` (panel x panel) and ``tmp`` (panel x size_b) hold the triangle and the first product.
     """
-    panel = tri.shape[0]
-    for i0 in range(0, size_r, panel):
-        i1 = min(i0 + panel, size_r)
+    for i0, i1 in _panels(size_r, tri.shape[0]):
         tri_i = torch.tril(col_r[i0:i1, i0:i1], out=tri[: i1 - i0, : i1 - i0])
         tmp_i = torch.mm(tri_i.mT, col_b[i0:i1], out=tmp[: i1 - i0])
-        if col_r.shape[0] > i1:
+        if col_r.shape[0] > i1 and i1 - i0 == 1:  # only for tiles of 1 row: no addmm, see _panels
+            torch.mm(col_r[i1:, i0:i1].mT, col_b[i1:], out=col_b[i0:i1]).add_(tmp_i)
+        elif col_r.shape[0] > i1:
             torch.addmm(tmp_i, col_r[i1:, i0:i1].mT, col_b[i1:], out=col_b[i0:i1])
         else:
             col_b[i0:i1].copy_(tmp_i)
@@ -128,8 +139,9 @@ class LauumGPUState:
         self.col_b = ColBufs([alloc(n, max_bs) for _ in range(count)])
         self.col_r = None if in_core else ColBufs([alloc(n, max_bs) for _ in range(count)])
         # Work tile of the compute stream ("bulk"): the SYRK output of a diagonal tile, or the panel buffers of
-        # _trmm_gemm for an off-diagonal one. The stream orders its uses. Panels of at most max_bs / 2 rows fit.
-        self.panel = max(1, min(PANEL, max_bs // 2))
+        # _trmm_gemm for an off-diagonal one. The stream orders its uses. Panels of half a tile (rounded up, so
+        # that a tile of odd size is two panels) fit.
+        self.panel = max(1, min(PANEL, -(-max_bs // 2)))
         work = rt.alloc(dev, max(max_bs**2, self.panel * (max_bs + self.panel)), dtype)
         self.syrk_out = extract_fortran(work, size=(max_bs, max_bs), offset=0)
         self.panel_tmp = extract_same_stride(work, size=(self.panel, max_bs), other=like)  # A's order: cheap copies
