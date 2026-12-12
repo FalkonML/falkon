@@ -5,7 +5,6 @@ import psutil
 import torch
 import torch.cuda as tcd
 
-from falkon.c_ext import mem_get_info
 from falkon.options import BaseOptions
 
 from . import TicToc
@@ -80,7 +79,7 @@ def _get_gpu_device_info(opt: BaseOptions, g: int, data_dict: dict[int, DeviceIn
     # Some of the CUDA calls in here may change the current device,
     # this ensures it gets reset at the end.
     with tcd.device(g):
-        mem_free, mem_total = mem_get_info(g)
+        mem_free, mem_total = tcd.mem_get_info(g)
         mem_used = mem_total - mem_free
         # noinspection PyUnresolvedReferences
         cached_free_mem = tcd.memory_reserved(g) - tcd.memory_allocated(g)

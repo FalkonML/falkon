@@ -34,7 +34,7 @@ def zero_triang(mat: torch.Tensor, upper: bool) -> torch.Tensor:
     mat
         The same tensor as was passed as a input with the upper or lower triangle zeroed-out.
     """
-    return c_ext.mul_triang(mat, upper=upper, preserve_diag=True, multiplier=0.0)
+    return mat.tril_() if upper else mat.triu_()
 
 
 def mul_triang(mat: torch.Tensor, upper: bool, preserve_diag: bool, multiplier: float) -> torch.Tensor:
