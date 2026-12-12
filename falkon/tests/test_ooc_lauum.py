@@ -247,25 +247,8 @@ if __name__ == "__main__":
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# The multi-GPU schedule, run on the CPU with a simulated runtime and a CPU stand-in for lauum_cuda
+# The multi-GPU schedule, run on the CPU with a simulated runtime
 # ---------------------------------------------------------------------------------------------------------------
-
-
-def _cm(t, rows, cols, ld):
-    """The column-major (rows x cols) matrix with leading dimension ``ld`` at t's first element, as cuBLAS sees it."""
-    return t.as_strided((rows, cols), (1, ld))
-
-
-def _write_triangle(c, value, upper):
-    mask = torch.ones_like(c, dtype=torch.bool)
-    mask = mask.triu() if upper else mask.tril()
-    c.copy_(torch.where(mask, value, c))
-
-
-def _sim_lauum(n, A, lda, B, ldb, lower):
-    a = _cm(A, n, n, lda)
-    value = a.tril().T @ a.tril() if lower else a.triu() @ a.triu().T
-    _write_triangle(_cm(B, n, n, ldb), value, upper=not lower)
 
 
 class TestSimulatedLauumSchedule:
@@ -278,12 +261,6 @@ class TestSimulatedLauumSchedule:
         pytest.param(97, [10, 11, 12, 9, 13, 14, 8, 10, 10], 3, id="uneven-9blocks-3gpu"),
         pytest.param(31, [1, 7, 1, 10, 1, 11], 2, id="blocks-of-1"),
     ]
-
-    @pytest.fixture(autouse=True)
-    def sim_kernels(self, monkeypatch):
-        import falkon.ooc_ops.parallel_lauum as pl
-
-        monkeypatch.setattr(pl, "lauum_cuda", _sim_lauum)
 
     @staticmethod
     def run(n, block_sizes, num_devices, order, write_opposite, in_core, seed, runtime_cls=None, double_buffer=True):
