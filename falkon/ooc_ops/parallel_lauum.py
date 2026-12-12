@@ -14,10 +14,6 @@ from .ooc_potrf import _CudaRuntime
 __all__ = ("par_lauum_lower",)
 
 
-# The tile products are written with PyTorch matrix products on views, which mean the same thing in both memory
-# orders: the schedule does not depend on A's order, and every GPU buffer has A's order.
-
-
 # Width of the panels the tile products below are split into. Matrix products on panels of this width run at full
 # speed, and the parts computed in excess of a triangular product (diagonal blocks of the panels) stay small.
 PANEL = 1024
