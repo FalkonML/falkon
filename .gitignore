@@ -6,13 +6,16 @@ CMakeLists.txt
 notebooks/data/
 notebooks/logs/
 .ruff_cache/
+.DS_Store
 
 *.xml
 
+*.json
 *.csv
 *.png
 *.bkp
 *.back
+*.mat
 
 *.idea/
 work/test_paolo.py
