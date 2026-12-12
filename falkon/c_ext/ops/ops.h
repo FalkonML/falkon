@@ -5,5 +5,4 @@
 #include "mul_triang.h"
 #include "sparse_vector_ops.h"
 #include "spspmm.h"
-#include "square_norm.h"
 #include "vec_mul_triang.h"
