@@ -83,7 +83,7 @@ def gpu_lauum(
     if A.is_cuda:
         # One column of blocks (column r is read from A) and two blocks.
         # All computations on the device where the data is stored.
-        avail_ram = gpu_info.actual_free_mem / dts
+        avail_ram = gpu_info[0].actual_free_mem / dts
         max_bs = lauum_max_block_size(n=N, columns=1, tiles=2, avail_ram=avail_ram)
         double_buffer = False
     else:
