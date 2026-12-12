@@ -9,6 +9,7 @@ from falkon.ooc_ops.ooc_utils import calc_block_sizes3
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import fix_mat, memory_checker
 from falkon.utils import decide_cuda
+from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.tensor_helpers import move_tensor
 
@@ -96,7 +97,7 @@ def expected_lower(matrix):
 @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
 class TestOOCLauum:
     rtol = {np.float64: 1e-12, np.float32: 1e-5}
-    max_mem = 2 * 2**20
+    max_mem = 4 * 2**20
     basic_opt = FalkonOptions(compute_arch_speed=False, use_cpu=False, max_gpu_mem=max_mem)
 
     @pytest.mark.parametrize("dtype", [np.float32, pytest.param(np.float64, marks=pytest.mark.full())])
@@ -108,9 +109,10 @@ class TestOOCLauum:
 
         # For cuda inputs we must add to available GPU memory the amount used by the
         # input matrix, since overwrite=False and a full copy must be performed.
-        mgpu_slack = 0
+        mgpu_slack = get_cublas_extra_mem()
         if device.startswith("cuda"):
-            mgpu_slack = mat.shape[0] ** 2 * sizeof_dtype(mat.dtype)
+            mgpu_slack += mat.shape[0] ** 2 * sizeof_dtype(mat.dtype)
+        print(f"Total slack {mgpu_slack / 2**20}MB   Mat size: {mat.shape}")
 
         with memory_checker(self.basic_opt, extra_mem=mgpu_slack) as new_opt:
             act_up = gpu_lauum(mat, upper=True, overwrite=False, opt=new_opt)
@@ -130,7 +132,7 @@ class TestOOCLauum:
 
         # For cuda inputs we must add to available GPU memory the amount used by the
         # input matrix, since overwrite=False and a full copy must be performed.
-        mgpu_slack = 0
+        mgpu_slack = get_cublas_extra_mem()
         if device.startswith("cuda"):
             mgpu_slack = mat.shape[0] ** 2 * sizeof_dtype(mat.dtype)
 
@@ -149,7 +151,8 @@ class TestOOCLauum:
     @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
     def test_overwrite(self, dtype, order, get_mat, expected_lower, expected_upper, device):
         mat = get_mat(order=order, dtype=dtype, device=device)
-        with memory_checker(self.basic_opt) as new_opt:
+        mgpu_slack = get_cublas_extra_mem()
+        with memory_checker(self.basic_opt, extra_mem=mgpu_slack) as new_opt:
             act_up = gpu_lauum(mat, upper=True, overwrite=True, opt=new_opt)
         np.testing.assert_allclose(expected_upper, act_up.cpu().numpy(), rtol=self.rtol[dtype])
 
@@ -165,7 +168,7 @@ class TestOOCLauum:
         omat = get_mat(order=order, dtype=dtype)
         mat = get_mat(order=order, dtype=dtype, device=device)
 
-        mgpu_slack = mat.shape[0] ** 2 * sizeof_dtype(mat.dtype)
+        mgpu_slack = get_cublas_extra_mem() + mat.shape[0] ** 2 * sizeof_dtype(mat.dtype)
         with memory_checker(self.basic_opt, extra_mem=mgpu_slack) as new_opt:
             act_up = gpu_lauum(mat, upper=True, overwrite=False, write_opposite=True, opt=new_opt)
         act_up = act_up.cpu()
