@@ -20,9 +20,6 @@ def _make_lazy_cuda_func(name: str) -> Callable:
     return call_cuda
 
 
-# Custom la functions
-lauum_cuda = _make_lazy_cuda_func("lauum")
-
 # Triangular helpers
 copy_triang = _make_lazy_cuda_func("copy_triang")
 mul_triang = _make_lazy_cuda_func("mul_triang")
