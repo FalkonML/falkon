@@ -15,8 +15,9 @@ def calc_block_sizes(max_block_size: int, num_devices: int, num_rows: int, min_b
     return block_sizes
 
 
-def calc_block_sizes3(max_block_size: int, num_devices: int, num_rows: int) -> list[int]:
-    preferred_block_size = 7000
+def calc_block_sizes3(
+    max_block_size: int, num_devices: int, num_rows: int, preferred_block_size: int = 7000
+) -> list[int]:
     # Shortcircuit small matrices
     if num_rows < 1024 and num_rows <= max_block_size:  # Single block on one GPU
         return [num_rows]

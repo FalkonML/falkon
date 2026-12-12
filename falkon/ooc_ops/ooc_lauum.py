@@ -96,7 +96,11 @@ def gpu_lauum(
         raise RuntimeError(
             f"Cannot run parallel LAUUM with minimum available memory of {avail_ram * dts / 2**20:.2f}MB"
         )
-    block_sizes = calc_block_sizes3(max_bs, len(gpu_info), N)
+    # cuBLAS runs the tile products of an F-ordered matrix (TN GEMMs with a very large K) slower than those of a
+    # C-ordered one, and smaller blocks narrow the gap. In C order smaller blocks make the host-device copies (rows
+    # of one block) slower instead.
+    preferred_bs = 5000 if is_f_contig(A) else 7000
+    block_sizes = calc_block_sizes3(max_bs, len(gpu_info), N, preferred_block_size=preferred_bs)
 
     par_lauum_lower(
         A,
