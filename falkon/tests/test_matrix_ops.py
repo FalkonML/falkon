@@ -6,55 +6,11 @@ import pytest
 import scipy
 import torch
 
-from falkon.c_ext import copy_transpose
 from falkon.la_helpers import copy_triang, mul_triang, potrf, square_norm, trsm, vec_mul_triang, zero_triang
 from falkon.tests.conftest import fix_mat
 from falkon.tests.gen_random import gen_random, gen_random_pd
 from falkon.utils import decide_cuda
 from falkon.utils.tensor_helpers import create_same_stride, move_tensor
-
-
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
-@pytest.mark.parametrize("order", ["F", "C"])
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-class TestCopyTranspose:
-    t = 200
-
-    @pytest.fixture(scope="class")
-    def mat(self):
-        return gen_random(self.t, self.t, np.float64, F=True, seed=12345)
-
-    @pytest.fixture(scope="class")
-    def rect(self):
-        return gen_random(self.t, self.t * 2 - 1, np.float64, F=True, seed=12345)
-
-    def test_square(self, mat, order, dtype):
-        mat = fix_mat(mat, order=order, dtype=dtype, copy=True, numpy=True)
-        mat_out = np.copy(mat, order="K")
-        exp_mat_out = np.copy(mat.T, order=order)
-
-        mat = move_tensor(torch.from_numpy(mat), "cuda:0")
-        mat_out = move_tensor(torch.from_numpy(mat_out), "cuda:0")
-
-        copy_transpose(mat, out=mat_out)
-
-        mat_out = move_tensor(mat_out, "cpu").numpy()
-        assert mat_out.strides == exp_mat_out.strides
-        np.testing.assert_allclose(exp_mat_out, mat_out)
-
-    def test_rect(self, rect, order, dtype):
-        mat = fix_mat(rect, order=order, dtype=dtype, copy=True, numpy=True)
-        exp_mat_out = np.copy(mat.T, order=order)
-
-        mat = move_tensor(torch.from_numpy(mat), "cuda:0")
-        mat_out = move_tensor(torch.from_numpy(exp_mat_out), "cuda:0")
-        mat_out.fill_(0.0)
-
-        copy_transpose(mat, out=mat_out)
-
-        mat_out = move_tensor(mat_out, "cpu").numpy()
-        assert mat_out.strides == exp_mat_out.strides
-        np.testing.assert_allclose(exp_mat_out, mat_out)
 
 
 @pytest.mark.parametrize("order", ["F", "C"])

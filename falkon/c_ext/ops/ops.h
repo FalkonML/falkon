@@ -1,6 +1,5 @@
 #pragma once
 
-#include "copy_transpose.h"
 #include "copy_triang.h"
 #include "csr2dense.h"
 #include "mul_triang.h"

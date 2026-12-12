@@ -23,7 +23,6 @@ def _make_lazy_cuda_func(name: str) -> Callable:
 # Triangular helpers
 copy_triang = _make_lazy_cuda_func("copy_triang")
 mul_triang = _make_lazy_cuda_func("mul_triang")
-copy_transpose = _make_lazy_cuda_func("copy_transpose")
 vec_mul_triang = _make_lazy_cuda_func("vec_mul_triang")
 
 # Sparse matrices
@@ -37,8 +36,6 @@ sparse_bdot = _make_lazy_cuda_func("sparse_bdot")
 square_norm = _make_lazy_cuda_func("square_norm")
 
 # Wrappers
-mem_get_info = _make_lazy_cuda_func("mem_get_info")
 cusolver_potrf_buffer_size = _make_lazy_cuda_func("cusolver_potrf_buffer_size")
 cusolver_potrf = _make_lazy_cuda_func("cusolver_potrf")
-cublas_trsm = _make_lazy_cuda_func("cublas_trsm")
 cuda_version = _make_lazy_cuda_func("_cuda_version")
