@@ -7,8 +7,7 @@ from typing import Sequence
 
 import torch
 
-from falkon.c_ext import lauum_cuda
-from falkon.utils.tensor_helpers import extract_fortran, extract_same_stride, is_contig, is_f_contig
+from falkon.utils.tensor_helpers import extract_same_stride, is_contig, is_f_contig
 
 from .ooc_potrf import _CudaRuntime
 
@@ -16,34 +15,7 @@ __all__ = ("par_lauum_lower",)
 
 
 # The tile products are written with PyTorch matrix products on views, which mean the same thing in both memory
-# orders. Only the diagonal-tile kernel ``lauum_cuda`` is column-major, and these two classes call it for each order.
-
-
-class FLAUUMOps:
-    """A is column-major: a view ``t`` is the column-major matrix ``t`` with leading dimension ``t.stride(1)``."""
-
-    col_major = True
-    # Triangle of the diagonal tile ``lauum`` writes, in PyTorch indices.
-    result_upper = False
-
-    @staticmethod
-    def lauum(diag_in: torch.Tensor, out: torch.Tensor) -> None:
-        """lower triangle of out <- tril(diag_in)^T tril(diag_in)"""
-        lauum_cuda(n=diag_in.shape[0], A=diag_in, lda=diag_in.stride(1), B=out, ldb=out.stride(1), lower=True)
-
-
-class CLAUUMOps:
-    """A is row-major: a view ``t`` is the column-major matrix ``t^T`` with leading dimension ``t.stride(0)``."""
-
-    col_major = False
-    # The column-major kernel sees tril(diag_in)^T, an upper triangular matrix: it writes the upper triangle.
-    result_upper = True
-
-    @staticmethod
-    def lauum(diag_in: torch.Tensor, out: torch.Tensor) -> None:
-        """upper triangle of out <- tril(diag_in)^T tril(diag_in). Column-major, diag_in is its transpose, whose
-        upper triangle U is tril(diag_in)^T, and the upper kernel computes U U^T."""
-        lauum_cuda(n=diag_in.shape[0], A=diag_in, lda=diag_in.stride(0), B=out, ldb=out.stride(1), lower=False)
+# orders: the schedule does not depend on A's order, and every GPU buffer has A's order.
 
 
 # Width of the panels the tile products below are split into. Matrix products on panels of this width run at full
@@ -122,7 +94,7 @@ class ColBufs:
 
 class LauumGPUState:
     """Per-GPU buffers, and the events after which they may be overwritten. Matrices have the memory order of
-    ``like`` (A), except the two tiles the column-major kernels write."""
+    ``like`` (A)."""
 
     def __init__(
         self, rt, dev: int, like: torch.Tensor, max_bs: int, in_core: bool, scratch: bool, double_buffer: bool
@@ -143,10 +115,10 @@ class LauumGPUState:
         # that a tile of odd size is two panels) fit.
         self.panel = max(1, min(PANEL, -(-max_bs // 2)))
         work = rt.alloc(dev, max(max_bs**2, self.panel * (max_bs + self.panel)), dtype)
-        self.syrk_out = extract_fortran(work, size=(max_bs, max_bs), offset=0)
+        self.syrk_out = extract_same_stride(work, size=(max_bs, max_bs), other=like)
         self.panel_tmp = extract_same_stride(work, size=(self.panel, max_bs), other=like)  # A's order: cheap copies
         self.panel_tri = work[self.panel * max_bs : self.panel * (max_bs + self.panel)].view(self.panel, self.panel)
-        self.diag_out = extract_fortran(rt.alloc(dev, max_bs**2, dtype), size=(max_bs, max_bs), offset=0)
+        self.diag_out = alloc(max_bs, max_bs)
         self.diag_out_free_after = None
         # Tiles stored transposed into a host matrix are reordered here first (to A's memory order).
         self.scratch = alloc(max_bs, max_bs) if scratch else None
@@ -163,7 +135,7 @@ def _lauum_schedule(
     Algorithm
     ---------
     The output R = L^T L is computed one column of tiles at a time. At step b the owner of each block-row r >= b
-    computes R[r, b] from columns b and r of L (see the module comments), on a copy of column b: the step overwrites
+    computes R[r, b] from columns b and r of L, on a copy of column b: the step overwrites
     column b of A (without ``write_opposite``), which other GPUs may still be reading. Block-rows are dealt to the
     GPUs round robin. Out of core, column r is loaded for each tile (r, b); in core it is read from A.
 
@@ -176,19 +148,17 @@ def _lauum_schedule(
     Concurrency
     -----------
     As in ``ooc_potrf._potrf_schedule``: a single thread enqueues all the work, and dependencies between streams and
-    GPUs are CUDA events. Per GPU: loads on ``h2d_bulk``, the tile products on ``bulk``, the diagonal LAUUM on
-    ``crit`` (it runs alongside the SYRK), stores on ``d2h_bulk``. With ``double_buffer``, columns b and r each have
-    two GPU buffers used in turn, so that the loads of the next column r and of the next step's column b overlap the
-    current computation (out of core). The one dependency between GPUs: a store into column j of A waits for every
-    read of column j enqueued before it (``col_reads[j]``). Columns are read at the steps up to j and written at step
-    j, so this orders every write after the reads of the old values; the strict upper triangle, where
-    ``write_opposite`` puts the off-diagonal tiles, is never read.
+    GPUs are CUDA events. Per GPU: loads on ``h2d_bulk``, the tile products on ``bulk``, stores on ``d2h_bulk``.
+    With ``double_buffer``, columns b and r each have two GPU buffers used in turn, so that the loads of the next
+    column r and of the next step's column b overlap the current computation (out of core). The one dependency
+    between GPUs: a store into column j of A waits for every read of column j enqueued before it (``col_reads[j]``).
+    Columns are read at the steps up to j and written at step j, so this orders every write after the reads of the
+    old values; the strict upper triangle, where ``write_opposite`` puts the off-diagonal tiles, is never read.
     """
     num_blocks = len(block_sizes)
     num_gpus = min(rt.num_devices, num_blocks)
     starts = [0, *itertools.accumulate(block_sizes)]
     n, max_bs = starts[-1], max(block_sizes)
-    ops = FLAUUMOps if is_f_contig(A) else CLAUUMOps
     my_rows = [range(d, num_blocks, num_gpus) for d in range(num_gpus)]  # block-rows of each GPU
     devs = [
         LauumGPUState(rt, d, A, max_bs, in_core, scratch=write_opposite and not in_core, double_buffer=double_buffer)
@@ -233,30 +203,25 @@ def _lauum_schedule(
         return rt.record(stream)
 
     def diagonal(dev, b, col_b, col_b_ready):
+        """R[b, b] = tril(L[b, b])^T tril(L[b, b]) + L[b+1:, b]^T L[b+1:, b] = Y^T Y, for Y column b of L (from
+        block-row b down) with the strict upper triangle of its diagonal tile set to zero: a single SYRK.
+
+        col_b starts at block-row b (the GPU owning block-row b has it as its first one >= b), and is a copy of A:
+        the diagonal tile of Y is made in place. Only diag_out is stored into A[b, b]: its output triangle is the SYRK
+        and its other strict triangle A's values, copied first.
+        """
         size_b = block_sizes[b]
         diag_in, diag_out = col_b[:size_b], dev.diag_out[:size_b, :size_b]
-        # diag_out is stored into A[b, b] as is, or transposed, so that the triangle the kernels write lands on the
-        # output triangle. Its other triangle is first set so that the store writes back A's values there.
-        transposed = ops.result_upper != write_opposite
+        syrk_out = dev.syrk_out[:size_b, :size_b]  # output triangle of Y^T Y, the other one zero
 
         def lauum():
-            diag_out.copy_(diag_in.mT if transposed else diag_in)
-            ops.lauum(diag_in, diag_out)
+            diag_out.copy_(diag_in)
+            diag_in.tril_()
+            _syrk(col_b, syrk_out, write_opposite, dev.panel)
+            (diag_out.tril_(-1) if write_opposite else diag_out.triu_(1)).add_(syrk_out)
 
-        ev = compute(dev, "crit", lauum, col_b_ready, dev.diag_out_free_after)
-        if starts[b + 1] < n:
-            syrk_out = dev.syrk_out[:size_b, :size_b]  # the same triangle as the LAUUM, the other one zero
-            compute(dev, "bulk", lambda: _syrk(col_b[size_b:], syrk_out, ops.result_upper, dev.panel), col_b_ready)
-            ev = compute(dev, "bulk", lambda: diag_out.add_(syrk_out), ev)
-        # diag_out is column-major in both orders (the kernels write it so), hence its transpose is row-major.
-        src_col_major = not transposed
-        dev.diag_out_free_after = store(
-            dev,
-            a_tile(b, b),
-            diag_out.mT if transposed else diag_out,
-            [ev, *col_reads[b]],
-            reorder=src_col_major != ops.col_major,
-        )
+        ev = compute(dev, "bulk", lauum, col_b_ready, dev.diag_out_free_after)
+        dev.diag_out_free_after = store(dev, a_tile(b, b), diag_out, [ev, *col_reads[b]], reorder=False)
 
     def off_diagonal(dev, b, r, col_b, col_b_ready):
         size_r, start_r = block_sizes[r], starts[r]
@@ -305,7 +270,7 @@ def _lauum_schedule(
                     # column b from block-row r down
                     off_diagonal(dev, b, r, col_b[starts[r] - col_b_start :], col_b_ready)
             # Column b's buffer is free once this step's computations and stores (which read it) are done.
-            dev.col_b.release([rt.record(dev.s(role)) for role in ("bulk", "crit", "d2h_bulk")])
+            dev.col_b.release([rt.record(dev.s(role)) for role in ("bulk", "d2h_bulk")])
 
 
 def par_lauum_lower(
