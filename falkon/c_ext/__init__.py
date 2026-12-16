@@ -20,11 +20,6 @@ def _make_lazy_cuda_func(name: str) -> Callable:
     return call_cuda
 
 
-# Triangular helpers
-copy_triang = _make_lazy_cuda_func("copy_triang")
-mul_triang = _make_lazy_cuda_func("mul_triang")
-vec_mul_triang = _make_lazy_cuda_func("vec_mul_triang")
-
 # Sparse matrices
 spspmm = _make_lazy_cuda_func("spspmm")
 csr2dense = _make_lazy_cuda_func("csr2dense")

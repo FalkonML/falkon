@@ -1,8 +1,5 @@
 #pragma once
 
-#include "copy_triang.h"
 #include "csr2dense.h"
-#include "mul_triang.h"
 #include "sparse_vector_ops.h"
 #include "spspmm.h"
-#include "vec_mul_triang.h"
