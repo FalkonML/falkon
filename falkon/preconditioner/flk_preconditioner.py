@@ -103,7 +103,7 @@ class FalkonPreconditioner(Preconditioner):
             This vector should contain the weights corresponding to the Nystrom centers.
         """
         self.check_inputs(X, weight_vec)
-        C = self.init_kernel_mat(X)
+        C = self.init_kernel_mat(X)  # always F contiguous
         M = C.shape[0]
         eps = self.params.pc_epsilon(C.dtype)
 

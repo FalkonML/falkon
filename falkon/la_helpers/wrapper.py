@@ -2,8 +2,15 @@
 
 import torch
 
-from falkon import c_ext
 from falkon.la_helpers.cpu_potrf import cpu_potrf
+from falkon.la_helpers.tri_ops import (
+    panel_copy_triang,
+    panel_mul_triang,
+    panel_vec_mul_triang,
+    triton_copy_triang,
+    triton_mul_triang,
+    triton_vec_mul_triang,
+)
 
 __all__ = (
     "zero_triang",
@@ -62,7 +69,10 @@ def mul_triang(mat: torch.Tensor, upper: bool, preserve_diag: bool, multiplier: 
     mat
         The same tensor as was passed as input, with the desired operation performed on it.
     """
-    return c_ext.mul_triang(mat, upper=upper, preserve_diag=preserve_diag, multiplier=multiplier)
+    if mat.is_cuda:
+        return triton_mul_triang(mat, upper, preserve_diag, multiplier)
+    else:
+        return panel_mul_triang(mat, upper, preserve_diag, multiplier)
 
 
 def copy_triang(mat: torch.Tensor, upper: bool) -> torch.Tensor:
@@ -85,12 +95,18 @@ def copy_triang(mat: torch.Tensor, upper: bool) -> torch.Tensor:
         The same tensor, with the desired operation performed on it.
         The output matrix will be symmetric.
     """
-    return c_ext.copy_triang(mat, upper=upper)
+    if mat.is_cuda:
+        return triton_copy_triang(mat, upper)
+    else:
+        return panel_copy_triang(mat, upper)
 
 
 def vec_mul_triang(mat: torch.Tensor, multipliers: torch.Tensor, upper: bool, side: int) -> torch.Tensor:
     multipliers = multipliers.reshape(-1)
-    return c_ext.vec_mul_triang(mat, multipliers, upper=upper, side=side == 1)
+    if mat.is_cuda:
+        return triton_vec_mul_triang(mat, multipliers, upper, side)
+    else:
+        return panel_vec_mul_triang(mat, multipliers, upper, side)
 
 
 def potrf(mat: torch.Tensor, upper: bool, clean: bool, overwrite: bool, cuda: bool) -> torch.Tensor:
