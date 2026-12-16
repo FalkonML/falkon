@@ -150,7 +150,6 @@ def test_incore(mat, kernel, gram, dtype, order, rtol):
     gpu_prec = FalkonPreconditioner(la, kernel, opt)
     gpu_prec.init(gpu_mat)
 
-
     assert gpu_prec.dT is not None and prec.dT is not None
     assert gpu_prec.dA is not None and prec.dA is not None
     assert gpu_prec.fC is not None and prec.fC is not None
