@@ -150,9 +150,6 @@ cpu_preconditioner
 chol_placement
     `default "auto"` - Can be "auto", "ic", "ooc". Whether to force in-core or out-of-core
     Cholesky factorizations.
-measure_hw
-    `default True` - Whether to measure accelerator speed before running Cholesky factorization
-    to determine the optimal tile size.
     """,
     "extra": """
     .. _KeOps documentation: https://www.kernel-operations.io/keops/python/api/pytorch/Genred_torch.html?highlight=genred#pykeops.torch.Genred

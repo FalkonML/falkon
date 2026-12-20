@@ -7,8 +7,7 @@ import math
 import threading
 import time
 import warnings
-from collections.abc import Callable, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 import numpy as np
 import torch
@@ -16,12 +15,12 @@ from torch.profiler import record_function
 
 from falkon import la_helpers
 from falkon.options import FalkonOptions
-from falkon.utils.device_copy import copy, copy_to_device, copy_to_host
+from falkon.utils.device_copy import copy
 from falkon.utils.devices import DeviceInfo, get_device_info
 from falkon.utils.helpers import sizeof_dtype, solve_quad
 from falkon.utils.tensor_helpers import copy_same_stride, create_fortran, is_f_contig
 
-from .ooc_utils import calc_block_sizes
+from .ooc_utils import calc_block_sizes, CudaRuntime
 
 try:
     from cuda.bindings import runtime as cudart
@@ -47,11 +46,6 @@ __all__ = (
     "measure_potrf_hardware",
     "MeasuredHardware",
 )
-
-# Every stream the schedule uses has a role.
-# one host-to-device and one device-to-host stream and one compute stream in both
-# "bulk" and "critical" (high-priority) modes.
-_ROLES = ("crit", "bulk", "h2d_crit", "h2d_bulk", "d2h_crit", "d2h_bulk")
 
 
 _cusolver_handles = threading.local()
@@ -83,56 +77,6 @@ _POINTER_MODE_HOST = 0
 _MINUS_ONE = {torch.float32: np.array(-1.0, dtype=np.float32), torch.float64: np.array(-1.0, dtype=np.float64)}
 _ONE = {torch.float32: np.array(1.0, dtype=np.float32), torch.float64: np.array(1.0, dtype=np.float64)}
 
-
-class _CudaRuntime:
-    def __init__(self, devices: Sequence[int]):
-        self.devices = [torch.device("cuda", d) for d in devices]
-        self._roles = []
-        for dev in self.devices:
-            with torch.cuda.device(dev):
-                roles = {r: torch.cuda.Stream(priority=0) for r in _ROLES}
-                roles["crit"] = torch.cuda.Stream(priority=-1)
-                current = torch.cuda.current_stream()
-                for s in set(roles.values()):
-                    s.wait_stream(current)  # start after the work already queued on this device
-            self._roles.append(roles)
-
-    @property
-    def num_devices(self) -> int:
-        return len(self.devices)
-
-    def streams(self, d: int) -> dict[str, torch.cuda.Stream]:
-        return self._roles[d]
-
-    def alloc(self, d: int, numel: int, dtype: torch.dtype) -> torch.Tensor:
-        return torch.empty(numel, dtype=dtype, device=self.devices[d])
-
-    def launch(self, d: int, stream, fn: Callable[[], None]) -> None:
-        with torch.cuda.device(self.devices[d]), torch.cuda.stream(stream):
-            fn()
-
-    def record(self, stream) -> torch.cuda.Event:
-        ev = torch.cuda.Event()
-        ev.record(stream)
-        return ev
-
-    def wait(self, d: int, stream, ev: torch.cuda.Event) -> None:
-        stream.wait_event(ev)  # a no-op on the GPU if ev was recorded on the same stream
-
-    def copy(self, d: int, stream, dst: torch.Tensor, src: torch.Tensor) -> None:
-        """Asynchronous 2D copy between matrices that are both column-major or both row-major (any leading
-        dimension), on ``stream``."""
-        # The copies run on the current stream, and cudaMemcpy2DAsync needs the stream's device to be current
-        with torch.cuda.stream(stream), torch.cuda.device(self.devices[d]):
-            if src.is_cuda and not dst.is_cuda:
-                copy_to_host(dst.shape[0], dst.shape[1], src, 0, 0, dst, 0, 0, non_blocking=True)
-            else:  # host to device, or device to device
-                copy_to_device(dst.shape[0], dst.shape[1], src, 0, 0, dst, 0, 0, non_blocking=True)
-
-    def finish(self) -> None:
-        for roles in self._roles:
-            for s in set(roles.values()):
-                s.synchronize()
 
 
 # Tile kernels. They run inside ``_CudaRuntime.launch``, so on the right device and stream. Tiles are column-major.
@@ -222,7 +166,7 @@ def _block_owners(num_blocks: int, num_devices: int) -> list[int]:
 class PotrfGPUState:
     """Per-GPU state of the schedule."""
 
-    def __init__(self, rt: _CudaRuntime, dev: int, block_sizes: Sequence[int], work_slots: int, dtype: torch.dtype):
+    def __init__(self, rt: CudaRuntime, dev: int, block_sizes: Sequence[int], work_slots: int, dtype: torch.dtype):
         k = len(block_sizes)
         b = max(block_sizes)
         tile_numel = b * b
@@ -247,7 +191,7 @@ class PotrfGPUState:
 
 
 @torch.no_grad()
-def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntime, work_slots: int) -> None:
+def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: CudaRuntime, work_slots: int) -> None:
     """
     Algorithm
     ---------
@@ -652,7 +596,7 @@ def ooc_potrf(
     if not A.is_pinned():
         warnings.warn("A is not in pinned memory: host-device copies will not overlap with computation.")
 
-    rt = _CudaRuntime(devices)
+    rt = CudaRuntime(devices)
     try:
         _potrf_schedule(A, block_sizes, rt, work_slots)
     except BaseException:
@@ -809,7 +753,7 @@ def gpu_cholesky(
         n=A.shape[0],
         gpu_info=gpu_info,
         dtype=A.dtype,
-        measure_hardware=opt.measure_hw,
+        measure_hardware=opt.compute_arch_speed,
         work_slots=2,
     )
     if isinstance(dispatch_out, int):
