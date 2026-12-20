@@ -1,8 +1,8 @@
 import dataclasses
 import time
 import warnings
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
 import torch
 from torch import Tensor

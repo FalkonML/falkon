@@ -6,7 +6,7 @@ from falkon.la_helpers import copy_triang, mul_triang, trsm, vec_mul_triang
 from falkon.options import FalkonOptions
 from falkon.utils import TicToc, decide_cuda
 from falkon.utils.helpers import choose_fn
-from falkon.utils.tensor_helpers import create_fortran, create_same_stride, is_f_contig
+from falkon.utils.tensor_helpers import create_same_stride, is_f_contig
 
 from .pc_utils import check_init, inplace_add_diag_th, inplace_set_diag_th, lauum_wrapper, potrf_wrapper
 from .preconditioner import Preconditioner
@@ -104,9 +104,7 @@ class LogisticPreconditioner(Preconditioner):
             C = C.T
         return C
 
-    def init(
-        self, X: torch.Tensor, Y: torch.Tensor, alpha: torch.Tensor, penalty: float, N: int
-    ) -> None:
+    def init(self, X: torch.Tensor, Y: torch.Tensor, alpha: torch.Tensor, penalty: float, N: int) -> None:
         """Initialize the preconditioner matrix.
 
         This method must be called before the preconditioner becomes usable.

@@ -224,9 +224,7 @@ class UniformSelector(CenterSelector):
             num_centers = N
         idx = self.random_gen.choice(N, size=num_centers, replace=False)
 
-        Xc = create_same_stride(
-            (num_centers, X.shape[1]), other=X, dtype=X.dtype, device=X.device, pin_memory=False
-        )
+        Xc = create_same_stride((num_centers, X.shape[1]), other=X, dtype=X.dtype, device=X.device, pin_memory=False)
         th_idx = torch.from_numpy(idx.astype(np.int64)).to(X.device)
         torch.index_select(X, dim=0, index=th_idx, out=Xc)
 

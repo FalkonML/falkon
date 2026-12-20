@@ -8,6 +8,7 @@ from falkon.mmv_ops.fmmv import fdmmv, fmmv
 from falkon.options import FalkonOptions
 from falkon.utils.helpers import check_same_device, check_same_dtype
 
+
 class Kernel(torch.nn.Module, ABC):
     """Abstract kernel class. Kernels should inherit from this class, overriding appropriate methods.
 
@@ -210,7 +211,7 @@ class Kernel(torch.nn.Module, ABC):
 
         Notes
         -----
-        This function decides based on the inputs: if CUDA is detected, 
+        This function decides based on the inputs: if CUDA is detected,
         it will choose the CUDA implementation;
         otherwise it will simply choose the basic CPU implementation.
         """
@@ -317,7 +318,7 @@ class Kernel(torch.nn.Module, ABC):
 
         Notes
         -----
-        This function decides based on the inputs: if CUDA is detected, 
+        This function decides based on the inputs: if CUDA is detected,
         it will choose the CUDA implementation;
         otherwise it will simply choose the basic CPU implementation.
         """
@@ -439,7 +440,7 @@ class Kernel(torch.nn.Module, ABC):
 
         Notes
         -----
-        This function decides based on the inputs: if CUDA is detected, 
+        This function decides based on the inputs: if CUDA is detected,
         it will choose the CUDA implementation;
         otherwise it will simply choose the basic CPU implementation.
         """

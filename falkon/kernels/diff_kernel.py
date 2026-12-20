@@ -136,7 +136,5 @@ class DiffKernel(Kernel, abc.ABC):
         if opt is not None:
             params = dataclasses.replace(self.params, **dataclasses.asdict(opt))
         dmmv_impl = self._decide_dmmv_impl(X1, X2, v, w, params)
-        diff = any(
-            t.requires_grad for t in [X1, X2, v, w] + list(self.diff_params.values()) if t is not None
-        )
+        diff = any(t.requires_grad for t in [X1, X2, v, w] + list(self.diff_params.values()) if t is not None)
         return dmmv_impl(X1, X2, v, w, self, out, diff, params)

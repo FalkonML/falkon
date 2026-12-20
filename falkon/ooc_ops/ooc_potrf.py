@@ -6,8 +6,8 @@ import itertools
 import math
 import time
 import warnings
-from typing import Any, Literal
 from collections.abc import Callable, Sequence
+from typing import Any, Literal
 
 import torch
 from torch.profiler import record_function
