@@ -9,7 +9,7 @@ import torch
 
 from falkon.utils.tensor_helpers import extract_same_stride, is_contig, is_f_contig
 
-from .ooc_potrf import _CudaRuntime
+from .ooc_utils import CudaRuntime
 
 __all__ = ("par_lauum_lower",)
 
@@ -306,7 +306,7 @@ def par_lauum_lower(
     if A.is_cuda and list(devices) != [A.device.index]:
         raise ValueError(f"A is on {A.device}: the in-core LAUUM must run on that device only.")
 
-    rt = _CudaRuntime(devices)
+    rt = CudaRuntime(devices)
     try:
         _lauum_schedule(A, block_sizes, rt, write_opposite, in_core=A.is_cuda, double_buffer=double_buffer)
     finally:
