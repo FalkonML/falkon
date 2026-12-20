@@ -2,7 +2,7 @@ import numpy as np
 import scipy.sparse
 import torch
 
-from falkon.c_ext import copy_triang
+from falkon.la_helpers import copy_triang
 from falkon.sparse.sparse_tensor import SparseTensor
 from falkon.tests.conftest import torch_to_numpy_type
 
