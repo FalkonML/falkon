@@ -169,6 +169,13 @@ doc_requires = [
     "ghp-import",
     # Also pandoc, must be installed system-wide with apt
 ]
+# GPU Cholesky: cuSOLVER through nvmath-python (in-core) and the CUDA runtime through cuda-bindings
+# (out-of-core). Choose the extra matching the CUDA major version of your PyTorch build.
+# The CUDA libraries themselves (e.g. libcusolver) come with PyTorch's CUDA wheels.
+cuda_requires = {
+    "cu12": ["nvmath-python", "cuda-bindings>=12,<13"],
+    "cu13": ["nvmath-python", "cuda-bindings>=13,<14"],
+}
 
 setup(
     name="falkon",
@@ -179,7 +186,7 @@ setup(
     description="Fast, GPU enabled, approximate kernel ridge regression solver.",
     python_requires=">=3.10",
     tests_require=test_requires,
-    extras_require={"test": test_requires, "doc": doc_requires},
+    extras_require={"test": test_requires, "doc": doc_requires, **cuda_requires},
     install_requires=install_requires,
     ext_modules=get_extensions() if not NO_BUILD_EXT else [],
     cmdclass={

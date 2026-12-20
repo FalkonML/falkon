@@ -18,7 +18,6 @@ from falkon.utils.device_copy import copy, copy_to_device, copy_to_host
 from falkon.utils.devices import DeviceInfo, get_device_info
 from falkon.utils.helpers import sizeof_dtype, solve_quad
 from falkon.utils.tensor_helpers import copy_same_stride, create_fortran, is_f_contig
-from falkon.c_ext import cusolver_potrf, cusolver_potrf_buffer_size
 
 from .ooc_utils import calc_block_sizes
 
@@ -30,9 +29,14 @@ except ImportError:
     except ImportError:
         warnings.warn(
             "No CUDART bindings were found. This will likely raise errors downstream. "
-            "Please install the `cuda-bindings` package."
+            "Please install falkon's CUDA extra matching your PyTorch build, e.g. `pip install falkon[cu12]`."
         )
         cudart = None  # parallel_potrf raises; the schedule can still be imported and tested on CPU
+
+try:
+    from nvmath.bindings import cusolverDn
+except ImportError:
+    cusolverDn = None  # ic_potrf raises
 
 __all__ = (
     "ic_potrf",
@@ -551,8 +555,8 @@ def ooc_potrf(
     """
     if cudart is None:
         raise ImportError(
-            "parallel_potrf needs the cuda-python package: `pip install cuda-python`, choosing the major version "
-            "that matches your CUDA driver (e.g. 'cuda-python>=12,<13' for CUDA 12)."
+            "Out-of-core GPU Cholesky needs the cuda-bindings package. Install it with falkon's CUDA extra "
+            "matching your PyTorch build, e.g. `pip install falkon[cu12]` for CUDA 12."
         )
     n = A.shape[0]
     if A.device.type != "cpu":
@@ -580,7 +584,8 @@ def ooc_potrf(
 def ic_potrf(A: torch.Tensor, upper: bool, device: int):
     """Cholesky factorization of matrix `A` on the GPU
 
-    Uses the cuSOLVER library for implementation of the POTRF function.
+    Uses the cuSOLVER library (through the ``nvmath-python`` bindings, with PyTorch's cuSOLVER handle)
+    for the POTRF function.
 
     Parameters:
     -----------
@@ -591,9 +596,6 @@ def ic_potrf(A: torch.Tensor, upper: bool, device: int):
         of the matrix will not be touched.
     device : int
         The GPU device on which to run the factorization
-    cusolver_handle
-        Pointer to the cuSOLVER context, which needs to be initialized before calling
-        the function.
 
     Returns:
     --------
@@ -601,10 +603,24 @@ def ic_potrf(A: torch.Tensor, upper: bool, device: int):
         The factorization of A which overwrites the upper (or lower) triangular part
         of the matrix A. This is not a copy of the original matrix.
     """
+    if cusolverDn is None:
+        raise ImportError(
+            "In-core GPU Cholesky needs the nvmath-python package. Install it with falkon's CUDA extra "
+            "matching your PyTorch build, e.g. `pip install falkon[cu12]` for CUDA 12."
+        )
     if not is_f_contig(A):
         raise RuntimeError("Cholesky input must be F-contiguous")
+    if A.dtype == torch.float32:
+        potrf_buffer_size, potrf = cusolverDn.spotrf_buffer_size, cusolverDn.spotrf
+    elif A.dtype == torch.float64:
+        potrf_buffer_size, potrf = cusolverDn.dpotrf_buffer_size, cusolverDn.dpotrf
+    else:
+        raise TypeError(f"Cholesky is only implemented for float32 and float64 inputs, found {A.dtype}.")
 
     n = A.shape[0]
+    if n == 0:
+        return A
+    uplo = 1 if upper else 0  # CUBLAS_FILL_MODE_UPPER / CUBLAS_FILL_MODE_LOWER
 
     tc_device = torch.device(f"cuda:{device}")
     tc_stream = torch.cuda.current_stream(tc_device)
@@ -615,27 +631,26 @@ def ic_potrf(A: torch.Tensor, upper: bool, device: int):
             Agpu = create_fortran((n, n), dtype=A.dtype, device=tc_device)
             copy(A, Agpu, non_blocking=True)
 
-        # Determine necessary buffer size
-        potrf_bsize = cusolver_potrf_buffer_size(A=Agpu, upper=upper, n=n, lda=n)
+        handle = torch.cuda.current_solver_handle()
 
         # Allocate workspace and info buffers
-        potrf_wspace = torch.empty(size=(potrf_bsize,), dtype=A.dtype, device=tc_device)
-        dev_info = torch.tensor(4, dtype=torch.int32, device=tc_device)
+        lwork = potrf_buffer_size(handle, uplo, n, Agpu.data_ptr(), n)
+        workspace = torch.empty(size=(max(lwork, 1),), dtype=A.dtype, device=tc_device)
+        dev_info = torch.zeros((), dtype=torch.int32, device=tc_device)
 
-        # Run cholesky
-        cusolver_potrf(
-            A=Agpu, workspace=potrf_wspace, workspace_size=potrf_bsize, info=dev_info, upper=upper, n=n, lda=n
-        )
-        if int(dev_info) != 0:
+        potrf(handle, uplo, n, Agpu.data_ptr(), n, workspace.data_ptr(), lwork, dev_info.data_ptr())
+        info = int(dev_info)  # synchronizes the stream
+        if info < 0:
+            raise RuntimeError(f"cuSOLVER potrf: parameter {-info} is invalid.")
+        if info > 0:
             raise RuntimeError(
-                f"Cholesky decomposition failed: the leading minor of order {int(dev_info)} "
-                "is not positive definite."
+                f"Cholesky decomposition failed: the leading minor of order {info} is not positive definite."
             )
 
         if not A.is_cuda:  # Copy back to CPU
             copy(Agpu, A, non_blocking=True)
             del Agpu
-        del potrf_wspace, dev_info
+        del workspace, dev_info
         tc_stream.synchronize()
     return A
 
