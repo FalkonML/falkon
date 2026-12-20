@@ -10,6 +10,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
+import numpy as np
 import torch
 from torch.profiler import record_function
 
@@ -35,9 +36,9 @@ except ImportError:
         cudart = None  # parallel_potrf raises; the schedule can still be imported and tested on CPU
 
 try:
-    from nvmath.bindings import cusolverDn
+    from nvmath.bindings import cublas, cusolverDn
 except ImportError:
-    cusolverDn = None  # ic_potrf raises
+    cublas = cusolverDn = None  # ic_potrf and ooc_potrf raise
 
 __all__ = (
     "ic_potrf",
@@ -51,6 +52,36 @@ __all__ = (
 # one host-to-device and one device-to-host stream and one compute stream in both
 # "bulk" and "critical" (high-priority) modes.
 _ROLES = ("crit", "bulk", "h2d_crit", "h2d_bulk", "d2h_crit", "d2h_bulk")
+
+
+_cusolver_handles = threading.local()
+
+
+def _current_solver_handle() -> int:
+    """cuSOLVER handle for the current device, bound to the current stream.
+
+    Uses PyTorch's own handle (``torch.cuda.current_solver_handle``, added in PyTorch 2.13) when available. On older
+    versions, falls back to handles created here: one per device and thread, since a handle is bound to one stream at
+    a time. They are never destroyed, like PyTorch's.
+    """
+    if hasattr(torch.cuda, "current_solver_handle"):
+        return torch.cuda.current_solver_handle()
+    device = torch.cuda.current_device()
+    handles = _cusolver_handles.__dict__.setdefault("by_device", {})
+    if device not in handles:
+        handles[device] = cusolverDn.create()
+    handle = handles[device]
+    cusolverDn.set_stream(handle, torch.cuda.current_stream().cuda_stream)
+    return handle
+
+
+# cuBLAS / cuSOLVER enum values
+_FILL_MODE_LOWER = 0
+_OP_N = 0
+_POINTER_MODE_HOST = 0
+# Host scalars for cuBLAS calls in host pointer mode (read before the call returns)
+_MINUS_ONE = {torch.float32: np.array(-1.0, dtype=np.float32), torch.float64: np.array(-1.0, dtype=np.float64)}
+_ONE = {torch.float32: np.array(1.0, dtype=np.float32), torch.float64: np.array(1.0, dtype=np.float64)}
 
 
 class _CudaRuntime:
@@ -104,11 +135,62 @@ class _CudaRuntime:
                 s.synchronize()
 
 
-def _potrf_tile(t: torch.Tensor, scratch: torch.Tensor, i: int, infos: list) -> None:
+# Tile kernels. They run inside ``_CudaRuntime.launch``, so on the right device and stream. Tiles are column-major.
+# The tests replace ``_potrf_workspace_size``, ``_potrf_tile`` and ``_syrk_tile`` with PyTorch versions to run the
+# schedule on CPU.
+
+
+def _potrf_workspace_size(tile: torch.Tensor, sizes: Sequence[int]) -> int:
+    """Number of elements of cuSOLVER workspace needed by ``_potrf_tile`` on tiles of any of the given sizes.
+    ``tile`` is any GPU tensor of the right dtype: only its address is passed to cuSOLVER, which does not read it."""
+    bufsize = cusolverDn.spotrf_buffer_size if tile.dtype == torch.float32 else cusolverDn.dpotrf_buffer_size
+    with torch.cuda.device(tile.device):
+        handle = _current_solver_handle()
+        return max(bufsize(handle, _FILL_MODE_LOWER, b, tile.data_ptr(), b) for b in set(sizes))
+
+
+def _potrf_tile(t: torch.Tensor, workspace: torch.Tensor) -> torch.Tensor:
+    """Cholesky factorization of the lower triangle of ``t``, in place. The strict upper triangle is neither read nor
+    written. Returns cuSOLVER's ``info`` (a 0-d device tensor), without synchronizing."""
+    potrf = cusolverDn.spotrf if t.dtype == torch.float32 else cusolverDn.dpotrf
     info = torch.empty((), dtype=torch.int32, device=t.device)
-    torch.linalg.cholesky_ex(t, out=(scratch, info))  # reads the lower triangle only; no host sync
-    t.triu_(1).add_(scratch)  # write the factor, keep the strict upper triangle
-    infos.append((i, info))
+    potrf(
+        _current_solver_handle(),
+        _FILL_MODE_LOWER,
+        t.shape[0],
+        t.data_ptr(),
+        t.stride(1),
+        workspace.data_ptr(),
+        workspace.numel(),
+        info.data_ptr(),
+    )
+    return info
+
+
+def _syrk_tile(t: torch.Tensor, L: torch.Tensor) -> None:
+    """``t -= L @ L.T`` on the lower triangle of ``t``, in place. The strict upper triangle is not touched."""
+    syrk = cublas.ssyrk if t.dtype == torch.float32 else cublas.dsyrk
+    handle = torch.cuda.current_blas_handle()  # bound to the current stream
+    prev_mode = cublas.get_pointer_mode(handle)
+    if prev_mode != _POINTER_MODE_HOST:
+        cublas.set_pointer_mode(handle, _POINTER_MODE_HOST)
+    try:
+        syrk(
+            handle,
+            _FILL_MODE_LOWER,
+            _OP_N,
+            t.shape[0],
+            L.shape[1],
+            _MINUS_ONE[t.dtype].ctypes.data,
+            L.data_ptr(),
+            L.stride(1),
+            _ONE[t.dtype].ctypes.data,
+            t.data_ptr(),
+            t.stride(1),
+        )
+    finally:
+        if prev_mode != _POINTER_MODE_HOST:
+            cublas.set_pointer_mode(handle, prev_mode)
 
 
 def _trsm_tile(t: torch.Tensor, Lii: torch.Tensor) -> None:
@@ -116,11 +198,9 @@ def _trsm_tile(t: torch.Tensor, Lii: torch.Tensor) -> None:
     torch.linalg.solve_triangular(Lii.mT, t, upper=True, left=False, out=t)
 
 
-def _update_tile(t: torch.Tensor, Lb: torch.Tensor, Ly: torch.Tensor, scratch: torch.Tensor, diagonal: bool) -> None:
-    if diagonal:  # SYRK: leave the strict upper triangle alone
-        t.sub_(torch.mm(Lb, Lb.mT, out=scratch).tril_())
-    else:
-        t.addmm_(Lb, Ly.mT, alpha=-1)
+def _gemm_tile(t: torch.Tensor, Lb: torch.Tensor, Ly: torch.Tensor) -> None:
+    # t <- t - Lb @ Ly^T
+    t.addmm_(Lb, Ly.mT, alpha=-1)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -142,7 +222,10 @@ def _block_owners(num_blocks: int, num_devices: int) -> list[int]:
 class PotrfGPUState:
     """Per-GPU state of the schedule."""
 
-    def __init__(self, rt: _CudaRuntime, dev: int, k: int, tile_numel: int, work_slots: int, dtype: torch.dtype):
+    def __init__(self, rt: _CudaRuntime, dev: int, block_sizes: Sequence[int], work_slots: int, dtype: torch.dtype):
+        k = len(block_sizes)
+        b = max(block_sizes)
+        tile_numel = b * b
         self.dev = dev
         self.streams = rt.streams(dev)
         # Two buffers of k tiles: column j of the factorization lives in buffer j % 2, tile (y, j) in slot y.
@@ -154,8 +237,8 @@ class PotrfGPUState:
         self.work = rt.alloc(dev, work_slots * tile_numel, dtype)
         self.work_free: list[Any] = [None] * work_slots  # event after which a work slot may be overwritten
         self.next_slot = 0
-        # One scratch tile per compute role (the roles may run concurrently).
-        self.scratch = {role: rt.alloc(dev, tile_numel, dtype) for role in ("crit", "bulk")}
+        # cuSOLVER workspace. Only the "crit" stream factorizes tiles, so one is enough.
+        self.potrf_ws = rt.alloc(dev, max(1, _potrf_workspace_size(self.cols[0], block_sizes)), dtype)
         self.ready: dict[tuple[int, int], Any] = {}  # (y, j) -> event after which tile (y, j) is valid on the GPU
         self.col_free: dict[int, list] = {}  # j -> events after which column j's buffer is no longer used
 
@@ -184,7 +267,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     A single Python thread enqueues all the work. Dependencies between streams (and between GPUs) are CUDA events: a
     stream that needs data produced elsewhere waits on the event recorded after that data was produced. Waits happen
     on the GPUs, never on the host, so the host can enqueue the whole factorization ahead of the GPUs. All GPU memory,
-    scratch space included, is allocated up front and reused only after events say its previous contents are no longer
+    workspace included, is allocated up front and reused only after events say its previous contents are no longer
     needed: memory use does not grow with the amount of queued work, and the caching allocator never has to free memory
     (``cudaFree`` synchronizes the device). Every event is recorded before anything waits on it,
     and the enqueue order is a valid sequential order of the algorithm, so the schedule cannot deadlock.
@@ -195,7 +278,7 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
     tile_numel = max(block_sizes) ** 2
     owner = _block_owners(tot_tiles, G)
     rows = [[b for b in range(tot_tiles) if owner[b] == d] for d in range(G)]
-    devs = [PotrfGPUState(rt, d, tot_tiles, tile_numel, work_slots, A.dtype) for d in range(G)]
+    devs = [PotrfGPUState(rt, d, block_sizes, work_slots, A.dtype) for d in range(G)]
     infos: list = []
     # (b, j) -> event after the latest write of tile (b, j) to host memory
     host_ready: dict[tuple[int, int], torch.cuda.Event] = {}
@@ -210,9 +293,6 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
 
     def col_tile(dev: PotrfGPUState, row: int, col: int):
         return as_tile(dev.cols[col % 2], row, row, col)
-
-    def scratch(dev: PotrfGPUState, role, b: int):
-        return as_tile(dev.scratch[role], 0, b, b)
 
     def wait_all(dev: PotrfGPUState, role: str, events: Sequence[torch.cuda.Event]):
         for ev in events:
@@ -240,7 +320,10 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
 
     def potrf(dev: PotrfGPUState, i: int):
         t = col_tile(dev, i, i)
-        fn = functools.partial(_potrf_tile, t, scratch(dev, "crit", i), i, infos)
+
+        def fn():
+            infos.append((i, _potrf_tile(t, dev.potrf_ws)))
+
         dev.ready[(i, i)] = ev = compute(dev, "crit", f"potrf {i}", fn, dev.ready[(i, i)])
         store(dev, "d2h_crit", t, ev, i, i)
 
@@ -248,14 +331,10 @@ def _potrf_schedule(A: torch.Tensor, block_sizes: Sequence[int], rt: _CudaRuntim
         dev: PotrfGPUState, role: str, t: torch.Tensor, t_ready: torch.cuda.Event, b: int, y: int, i: int
     ) -> torch.cuda.Event:
         """t -= L[b, i] @ L[y, i]^T"""
-        fn = functools.partial(
-            _update_tile,
-            t,
-            col_tile(dev, b, i),
-            col_tile(dev, y, i),
-            scratch(dev, role, b),
-            diagonal=b == y,
-        )
+        if b == y:
+            fn = functools.partial(_syrk_tile, t, col_tile(dev, b, i))
+        else:
+            fn = functools.partial(_gemm_tile, t, col_tile(dev, b, i), col_tile(dev, y, i))
         name = f"{'syrk' if b == y else 'gemm'} {b},{y} (step {i})"
         return compute(dev, role, name, fn, t_ready, dev.ready[(b, i)], dev.ready[(y, i)])
 
@@ -376,8 +455,8 @@ def dispatch_potrf(
     if chol_placement == "ic":
         return max(gpu_info, key=lambda g: g.actual_free_mem).Id  # type: ignore
     # 2. OOC tile size
-    # Max OOC block size: each GPU holds 2 full columns, `work_slots` work tiles and 2 scratch tiles.
-    max_block_size = int(solve_quad(a=work_slots + 2, b=2 * n, c=-avail_mem))
+    # Max OOC block size: each GPU holds 2 full columns and `work_slots` work tiles (plus a small cuSOLVER workspace).
+    max_block_size = int(solve_quad(a=work_slots, b=2 * n, c=-avail_mem))
     if max_block_size < 1:
         raise RuntimeError(
             f"Cannot run parallel POTRF with minimum " f"available memory of {avail_mem * el_size / 2**20:.2f}MB"
@@ -428,7 +507,7 @@ def timed_block_sizes(
         G = min(num_devices, T)
         b = n / T
         copy = b * b * elem_size / hw.copy_bandwidth + gpu_latency
-        gemm = 2 * b**3 / hw.gemm_flops + gpu_latency  # SYRK too: it is computed as a full product
+        gemm = 2 * b**3 / hw.gemm_flops + gpu_latency  # SYRK too (an overestimate: it is half a product)
         trsm = b**3 / (hw.gemm_flops * trsm_speed) + gpu_latency
         potrf = b**3 / 3 / (hw.gemm_flops * potrf_speed) + gpu_latency
         # A work slot is reused once its load, update and store are done: with few slots they do not overlap fully.
@@ -541,7 +620,7 @@ def ooc_potrf(
     block_sizes
         Sizes of the tiles along each dimension; they must sum to ``A.shape[0]``. Block-rows are dealt to the devices
         back and forth (``devices[0], devices[1], ..., devices[-1], devices[-1], ..., devices[0], devices[0], ...``).
-        Each GPU needs ``2 * len(block_sizes) + work_slots + 2`` tiles of
+        Each GPU needs ``2 * len(block_sizes) + work_slots`` tiles of
         ``max(block_sizes) ** 2`` elements. ``choose_block_sizes`` picks fast ones.
     devices
         CUDA device indices.
@@ -554,10 +633,10 @@ def ooc_potrf(
     A
         The same tensor, overwritten.
     """
-    if cudart is None:
+    if cudart is None or cusolverDn is None:
         raise ImportError(
-            "Out-of-core GPU Cholesky needs the cuda-bindings package. Install it with falkon's CUDA extra "
-            "matching your PyTorch build, e.g. `pip install falkon[cu12]` for CUDA 12."
+            "Out-of-core GPU Cholesky needs the cuda-bindings and nvmath-python packages. Install them with "
+            "falkon's CUDA extra matching your PyTorch build, e.g. `pip install falkon[cu12]` for CUDA 12."
         )
     n = A.shape[0]
     if A.device.type != "cpu":
@@ -580,27 +659,6 @@ def ooc_potrf(
         rt.finish()  # queued work may still use the GPU buffers: let it end before they are freed
         raise
     return A
-
-
-_cusolver_handles = threading.local()
-
-
-def _current_solver_handle() -> int:
-    """cuSOLVER handle for the current device, bound to the current stream.
-
-    Uses PyTorch's own handle (``torch.cuda.current_solver_handle``, added in PyTorch 2.13) when available. On older
-    versions, falls back to handles created here: one per device and thread, since a handle is bound to one stream at
-    a time. They are never destroyed, like PyTorch's.
-    """
-    if hasattr(torch.cuda, "current_solver_handle"):
-        return torch.cuda.current_solver_handle()
-    device = torch.cuda.current_device()
-    handles = _cusolver_handles.__dict__.setdefault("by_device", {})
-    if device not in handles:
-        handles[device] = cusolverDn.create()
-    handle = handles[device]
-    cusolverDn.set_stream(handle, torch.cuda.current_stream().cuda_stream)
-    return handle
 
 
 def ic_potrf(A: torch.Tensor, upper: bool, device: int):

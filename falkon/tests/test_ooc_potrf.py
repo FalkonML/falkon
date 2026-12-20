@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from falkon.mmv_ops.utils import get_cublas_extra_mem
+from falkon.ooc_ops import ooc_potrf as ooc_potrf_mod
 from falkon.ooc_ops.ooc_potrf import (
     _ROLES,
     MeasuredHardware,
@@ -254,6 +255,33 @@ def test_block_owners():
     assert _block_owners(2, 4) == [0, 1]
 
 
+# PyTorch versions of the cuSOLVER / cuBLAS tile kernels of ``ooc_potrf``, to run the schedule on CPU.
+
+
+def _torch_potrf_workspace_size(tile, sizes):
+    return 0
+
+
+def _torch_potrf_tile(t, workspace):
+    L, info = torch.linalg.cholesky_ex(t)  # reads the lower triangle only
+    t.triu_(1).add_(L)  # write the factor, keep the strict upper triangle
+    return info
+
+
+def _torch_syrk_tile(t, L):
+    t.sub_(torch.mm(L, L.mT).tril_())  # leave the strict upper triangle alone
+
+
+@pytest.fixture
+def torch_tile_kernels():
+    with (
+        mock.patch.object(ooc_potrf_mod, "_potrf_workspace_size", _torch_potrf_workspace_size),
+        mock.patch.object(ooc_potrf_mod, "_potrf_tile", _torch_potrf_tile),
+        mock.patch.object(ooc_potrf_mod, "_syrk_tile", _torch_syrk_tile),
+    ):
+        yield
+
+
 class _SimStream:
     def __init__(self):
         self.queue = collections.deque()
@@ -348,6 +376,7 @@ class NoWaitRuntime(SimRuntime):
         pass
 
 
+@pytest.mark.usefixtures("torch_tile_kernels")
 class TestSimulatedOOCScheduler:
     SIM_CONFIGS = [
         # (n, block sizes, simulated GPUs)
