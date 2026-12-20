@@ -69,6 +69,6 @@ Low-level functions
 The following are some of the low-level functions which help compute kernels and kernel-vector products block-wise.
 They are specialized for different input types.
 
-.. autofunction:: falkon.mmv_ops.fmm.sparse_mm_run_thread
+.. autofunction:: falkon.mmv_ops.fmm.mm_run_thread
 
-.. autofunction:: falkon.mmv_ops.fmmv.sparse_mmv_run_thread
+.. autofunction:: falkon.mmv_ops.fmmv.mmv_run_thread
