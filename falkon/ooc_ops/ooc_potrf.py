@@ -4,6 +4,7 @@ import dataclasses
 import functools
 import itertools
 import math
+import threading
 import time
 import warnings
 from collections.abc import Callable, Sequence
@@ -581,11 +582,31 @@ def ooc_potrf(
     return A
 
 
+_cusolver_handles = threading.local()
+
+
+def _current_solver_handle() -> int:
+    """cuSOLVER handle for the current device, bound to the current stream.
+
+    Uses PyTorch's own handle (``torch.cuda.current_solver_handle``, added in PyTorch 2.13) when available. On older
+    versions, falls back to handles created here: one per device and thread, since a handle is bound to one stream at
+    a time. They are never destroyed, like PyTorch's.
+    """
+    if hasattr(torch.cuda, "current_solver_handle"):
+        return torch.cuda.current_solver_handle()
+    device = torch.cuda.current_device()
+    handles = _cusolver_handles.__dict__.setdefault("by_device", {})
+    if device not in handles:
+        handles[device] = cusolverDn.create()
+    handle = handles[device]
+    cusolverDn.set_stream(handle, torch.cuda.current_stream().cuda_stream)
+    return handle
+
+
 def ic_potrf(A: torch.Tensor, upper: bool, device: int):
     """Cholesky factorization of matrix `A` on the GPU
 
-    Uses the cuSOLVER library (through the ``nvmath-python`` bindings, with PyTorch's cuSOLVER handle)
-    for the POTRF function.
+    Uses the cuSOLVER library (through the ``nvmath-python`` bindings) for the POTRF function.
 
     Parameters:
     -----------
@@ -631,7 +652,7 @@ def ic_potrf(A: torch.Tensor, upper: bool, device: int):
             Agpu = create_fortran((n, n), dtype=A.dtype, device=tc_device)
             copy(A, Agpu, non_blocking=True)
 
-        handle = torch.cuda.current_solver_handle()
+        handle = _current_solver_handle()
 
         # Allocate workspace and info buffers
         lwork = potrf_buffer_size(handle, uplo, n, Agpu.data_ptr(), n)
