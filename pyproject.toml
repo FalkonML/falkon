@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Giacomo Meanti", email = "giacomo.meanti@gmail.com" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "torch>=2.4",
     "scipy",
@@ -25,7 +25,8 @@ dependencies = [
 # GPU Cholesky: cuSOLVER through nvmath-python (in-core) and the CUDA runtime through cuda-bindings
 # (out-of-core). Choose the extra matching the CUDA major version of your PyTorch build.
 # The CUDA libraries themselves (e.g. libcusolver) come with PyTorch's CUDA wheels.
-cu12 = ["nvmath-python", "cuda-bindings>=12,<13"]
+# cuda-bindings>=12.9: cuda-core (an nvmath dependency) needs cuda.bindings.nvvm, first shipped in 12.9.
+cu12 = ["nvmath-python", "cuda-bindings>=12.9,<13"]
 cu13 = ["nvmath-python", "cuda-bindings>=13,<14"]
 test = [
     "pandas",
