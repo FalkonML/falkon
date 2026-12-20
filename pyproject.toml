@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Giacomo Meanti", email = "giacomo.meanti@gmail.com" }]
 requires-python = ">=3.11"
 dependencies = [
-    "torch>=2.4",
+    "torch>=2.5",
     "scipy",
     "numpy",
     "scikit-learn",
