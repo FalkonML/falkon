@@ -6,26 +6,27 @@ jobs:
 
   docs:
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write  # push to the gh-pages branch
 
     strategy:
       matrix:
         os: [ubuntu-latest]
         python-version: ['3.10']
-        torch-version: ['2.2.0']
+        torch-version: ['2.7.0']
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
         run: |
-          sudo apt install pandoc xvfb
-          pip install --upgrade setuptools
-          pip install wheel
+          sudo apt-get update
+          sudo apt-get install -y pandoc xvfb
 
       - name: Install PyTorch ${{ matrix.torch-version }}
         run: |
@@ -44,7 +45,7 @@ jobs:
           bash
 
       - name: Upload documentation
-        uses: peaceiris/actions-gh-pages@v3
+        uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./doc/_build/html/
