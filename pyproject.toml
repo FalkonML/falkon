@@ -1,11 +1,64 @@
 [build-system]
-requires = [
-    "setuptools",
-    "wheel",
-    "ninja",
-    "torch",
-]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
+[project]
+name = "falkon"
+dynamic = ["version"]
+description = "Fast, GPU enabled, approximate kernel ridge regression solver."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Giacomo Meanti", email = "giacomo.meanti@iit.it" }]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "scipy",
+    "numpy",
+    "scikit-learn",
+    "psutil",
+    "keopscore>=2.2",
+    "pykeops>=2.2",
+]
+
+[project.optional-dependencies]
+# GPU Cholesky: cuSOLVER through nvmath-python (in-core) and the CUDA runtime through cuda-bindings
+# (out-of-core). Choose the extra matching the CUDA major version of your PyTorch build.
+# The CUDA libraries themselves (e.g. libcusolver) come with PyTorch's CUDA wheels.
+cu12 = ["nvmath-python", "cuda-bindings>=12,<13"]
+cu13 = ["nvmath-python", "cuda-bindings>=13,<14"]
+test = [
+    "pandas",
+    "pytest",
+    "pytest-cov",
+    "coverage[toml]",
+    "codecov",
+    "flake8",
+]
+doc = [
+    "pandas",
+    "numpydoc",
+    "sphinx",
+    "nbsphinx",
+    "sphinx-rtd-theme",
+    "matplotlib",
+    "jupyter",
+    "ghp-import",
+    # Also pandoc, must be installed system-wide with apt
+]
+
+[project.urls]
+Homepage = "https://falkonml.github.io/falkon/"
+Source = "https://github.com/FalkonML/falkon"
+
+[tool.setuptools.dynamic]
+version = { file = "falkon/VERSION" }
+
+[tool.setuptools.packages.find]
+include = ["falkon*"]
+
+[tool.setuptools.package-data]
+falkon = ["VERSION"]
 
 [tool.pytest.ini_options]
 addopts = "-m 'not benchmark and not full'"

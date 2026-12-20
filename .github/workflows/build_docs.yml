@@ -33,7 +33,7 @@ jobs:
 
       - name: Install main package
         run: |
-          FORCE_ONLY_CPU=1 pip install -e .[doc]
+          pip install -e .[doc]
       
       - name: Build with sphinx
         run: |
