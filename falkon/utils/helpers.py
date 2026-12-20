@@ -3,7 +3,6 @@ import math
 import numpy as np
 import torch
 
-
 __all__ = (
     "select_dim_over_n",
     "select_dim_over_bnm",

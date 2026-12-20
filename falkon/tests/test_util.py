@@ -44,6 +44,5 @@ def test_size_of_dtype():
         sizeof_dtype(torch.int32)
 
 
-
 if __name__ == "__main__":
     pytest.main()

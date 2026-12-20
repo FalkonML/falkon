@@ -54,6 +54,7 @@ class BasicLinearKernel(Kernel):
 
         return out
 
+
 def basic_linear_kernel(X1, X2, lengthscale):
     return (X1 * lengthscale) @ X2.T
 

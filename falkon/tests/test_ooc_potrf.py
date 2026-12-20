@@ -9,12 +9,6 @@ import pytest
 import torch
 
 from falkon.mmv_ops.utils import get_cublas_extra_mem
-from falkon.options import FalkonOptions
-from falkon.tests.conftest import memory_checker
-from falkon.tests.gen_random import gen_random_pd
-from falkon.utils import decide_cuda, device_copy
-from falkon.utils.helpers import sizeof_dtype
-from falkon.utils.tensor_helpers import move_tensor
 from falkon.ooc_ops.ooc_potrf import (
     _ROLES,
     MeasuredHardware,
@@ -25,6 +19,12 @@ from falkon.ooc_ops.ooc_potrf import (
     ooc_potrf,
     timed_block_sizes,
 )
+from falkon.options import FalkonOptions
+from falkon.tests.conftest import memory_checker
+from falkon.tests.gen_random import gen_random_pd
+from falkon.utils import decide_cuda, device_copy
+from falkon.utils.helpers import sizeof_dtype
+from falkon.utils.tensor_helpers import move_tensor
 
 TOL = {torch.float32: 1e-5, torch.float64: 1e-12}
 

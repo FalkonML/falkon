@@ -104,6 +104,7 @@ def _get_triton():
         return _triton
     import triton
     import triton.language as tl
+
     globals()["tl"] = tl
 
     @triton.jit

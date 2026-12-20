@@ -5,15 +5,15 @@ import pytest
 import scipy.linalg.lapack as scll
 import torch
 
+from falkon.mmv_ops.utils import get_cublas_extra_mem
+from falkon.ooc_ops.ooc_lauum import gpu_lauum
 from falkon.ooc_ops.ooc_utils import calc_block_sizes3
+from falkon.ooc_ops.parallel_lauum import _lauum_schedule
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import fix_mat, memory_checker
+from falkon.tests.test_ooc_potrf import NoWaitRuntime, SimRuntime
 from falkon.utils import decide_cuda
-from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.utils.helpers import sizeof_dtype
-from falkon.ooc_ops.ooc_lauum import gpu_lauum
-from falkon.ooc_ops.parallel_lauum import _lauum_schedule
-from falkon.tests.test_ooc_potrf import SimRuntime, NoWaitRuntime
 
 
 class TestBlockSizeCalculator:

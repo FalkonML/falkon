@@ -1,7 +1,7 @@
 import functools
 import time
-from contextlib import ExitStack
 from collections.abc import Callable
+from contextlib import ExitStack
 
 import torch
 

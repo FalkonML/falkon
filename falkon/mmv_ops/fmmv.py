@@ -21,7 +21,7 @@ from falkon.mmv_ops.utils import (
 from falkon.options import BaseOptions
 from falkon.utils.device_copy import copy
 from falkon.utils.helpers import calc_gpu_block_sizes, select_dim_over_n, select_dim_over_nm_v2, sizeof_dtype
-from falkon.utils.tensor_helpers import create_same_stride, extract_fortran
+from falkon.utils.tensor_helpers import create_same_stride
 
 
 @dataclass(frozen=True)
@@ -644,9 +644,7 @@ class KernelMmvFnFull(torch.autograd.Function):
         N, D = X1.shape
         T = v.shape[-1]
         # Create output matrix
-        out = create_output_mat(
-            out, data_devs, shape=(N, T), dtype=v.dtype, comp_dev_type=comp_dev_type, other_mat=X1
-        )
+        out = create_output_mat(out, data_devs, shape=(N, T), dtype=v.dtype, comp_dev_type=comp_dev_type, other_mat=X1)
 
         with torch.inference_mode():
             if comp_dev_type == "cpu" and all(ddev.type == "cpu" for ddev in data_devs):
@@ -777,9 +775,7 @@ def fdmmv(
 
     with torch.inference_mode():
         # Create output matrix
-        out = create_output_mat(
-            out, data_devs, shape=(M, T), dtype=v.dtype, comp_dev_type=comp_dev_type, other_mat=X1
-        )
+        out = create_output_mat(out, data_devs, shape=(M, T), dtype=v.dtype, comp_dev_type=comp_dev_type, other_mat=X1)
 
         if comp_dev_type == "cpu" and all(ddev.type == "cpu" for ddev in data_devs):
             args = ArgsFmmv(

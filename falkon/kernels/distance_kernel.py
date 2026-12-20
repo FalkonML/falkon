@@ -154,7 +154,6 @@ def laplacian_core(mat1: torch.Tensor, mat2: torch.Tensor, out: torch.Tensor | N
     return out
 
 
-
 def matern_core(
     mat1: torch.Tensor, mat2: torch.Tensor, out: torch.Tensor | None, diag: bool, sigma: torch.Tensor, nu: float
 ):
