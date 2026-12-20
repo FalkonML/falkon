@@ -7,7 +7,6 @@ import torch
 import torch.cuda as tcd
 
 from falkon.options import FalkonOptions
-from falkon.sparse import SparseTensor
 from falkon.utils import decide_cuda
 from falkon.utils.devices import _cpu_used_mem
 from falkon.utils.tensor_helpers import move_tensor
@@ -100,23 +99,11 @@ def fix_mats(*mats, order, device, dtype):
     device = make_tuple(device, len(mats))
     dtype = make_tuple(dtype, len(mats))
     for i, m in enumerate(mats):
-        if isinstance(m, SparseTensor):
-            yield fix_sparse_mat(m, device=device[i], dtype=dtype[i])
-        else:
-            yield fix_mat(m, order=order[i], device=device[i], dtype=dtype[i])
-
-
-def fix_sparse_mat(t, dtype, device="cpu"):
-    out = t.to(dtype=numpy_to_torch_type(dtype), device=device)
-    return out
+        yield fix_mat(m, order=order[i], device=device[i], dtype=dtype[i])
 
 
 def fix_mat_dt(t, dtype=None, numpy=False):
-    if isinstance(t, SparseTensor):
-        out = t.to(dtype=numpy_to_torch_type(dtype))
-        if numpy:
-            raise RuntimeError("Cannot convert SparseTensor to numpy")
-    elif isinstance(t, torch.Tensor):
+    if isinstance(t, torch.Tensor):
         out = t.to(dtype=numpy_to_torch_type(dtype))
         if numpy:
             out = out.numpy()

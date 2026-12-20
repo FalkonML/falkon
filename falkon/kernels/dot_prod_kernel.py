@@ -2,11 +2,9 @@ import warnings
 
 import torch
 
-from falkon import sparse
 from falkon.kernels import KeopsKernelMixin
 from falkon.kernels.diff_kernel import DiffKernel
 from falkon.options import FalkonOptions
-from falkon.sparse import SparseTensor
 
 
 def validate_diff_float(num: float | torch.Tensor, param_name: str) -> torch.Tensor:
@@ -24,7 +22,7 @@ def validate_diff_float(num: float | torch.Tensor, param_name: str) -> torch.Ten
             raise TypeError(f"Parameter {param_name} must be a scalar or a tensor.") from None
 
 
-def _dot_kernel_extra_mem(is_differentiable: bool, is_sparse: bool):
+def _dot_kernel_extra_mem(is_differentiable: bool):
     base = {
         "0": 0,
     }
@@ -32,11 +30,6 @@ def _dot_kernel_extra_mem(is_differentiable: bool, is_sparse: bool):
     # Normalize Matern to Gaussian or Laplacian
     if is_differentiable:
         extra_nm += 1  # To allocate out buffer
-    elif is_sparse:
-        # CUDA spspmm is impossible to evaluate. There is the output dense (which we don't
-        # count here), the output sparse (assumed to be the same size as the dense n*m),
-        # the various work buffers (for safety assume them to also be n*m).
-        extra_nm += 2
     base["nm"] = extra_nm
     return base
 
@@ -57,30 +50,11 @@ def _dot_prod_calc(mat1: torch.Tensor, mat2: torch.Tensor, out: torch.Tensor | N
     return out
 
 
-def _sparse_dot_prod_calc(mat1: SparseTensor, mat2: SparseTensor, out: torch.Tensor | None, diag: bool) -> torch.Tensor:
-    if diag:
-        return sparse.bdot(mat1, mat2, out)
-    else:
-        return sparse.sparse_matmul(mat1, mat2, out)
-
-
 def linear_core(mat1, mat2, out: torch.Tensor | None, diag: bool, beta, gamma):
     # Move hyper-parameters
     beta = beta.to(device=mat1.device, dtype=mat1.dtype)
     gamma = gamma.to(device=mat1.device, dtype=mat1.dtype)
     out = _dot_prod_calc(mat1, mat2, out, diag)
-    out.mul_(gamma)
-    out.add_(beta)
-    return out
-
-
-def linear_core_sparse(
-    mat1: SparseTensor, mat2: SparseTensor, out: torch.Tensor, diag: bool, beta, gamma
-) -> torch.Tensor:
-    # Move hyper-parameters
-    beta = beta.to(device=mat1.device, dtype=mat1.dtype)
-    gamma = gamma.to(device=mat1.device, dtype=mat1.dtype)
-    out = _sparse_dot_prod_calc(mat1, mat2, out, diag)
     out.mul_(gamma)
     out.add_(beta)
     return out
@@ -98,38 +72,11 @@ def polynomial_core(mat1, mat2, out: torch.Tensor | None, diag: bool, beta, gamm
     return out
 
 
-def polynomial_core_sparse(
-    mat1: SparseTensor, mat2: SparseTensor, out: torch.Tensor, diag: bool, beta, gamma, degree
-) -> torch.Tensor:
-    # Move hyper-parameters
-    beta = beta.to(device=mat1.device, dtype=mat1.dtype)
-    gamma = gamma.to(device=mat1.device, dtype=mat1.dtype)
-    degree = degree.to(device=mat1.device, dtype=mat1.dtype)
-    out = _sparse_dot_prod_calc(mat1, mat2, out, diag)
-    out.mul_(gamma)
-    out.add_(beta)
-    out.pow_(degree)
-    return out
-
-
 def sigmoid_core(mat1, mat2, out: torch.Tensor | None, diag: bool, beta, gamma):
     # Move hyper-parameters
     beta = beta.to(device=mat1.device, dtype=mat1.dtype)
     gamma = gamma.to(device=mat1.device, dtype=mat1.dtype)
     out = _dot_prod_calc(mat1, mat2, out, diag)
-    out.mul_(gamma)
-    out.add_(beta)
-    out.tanh_()
-    return out
-
-
-def sigmoid_core_sparse(
-    mat1: SparseTensor, mat2: SparseTensor, out: torch.Tensor, diag: bool, beta, gamma
-) -> torch.Tensor:
-    # Move hyper-parameters
-    beta = beta.to(device=mat1.device, dtype=mat1.dtype)
-    gamma = gamma.to(device=mat1.device, dtype=mat1.dtype)
-    out = _sparse_dot_prod_calc(mat1, mat2, out, diag)
     out.mul_(gamma)
     out.add_(beta)
     out.tanh_()
@@ -186,16 +133,11 @@ class LinearKernel(DiffKernel, KeopsKernelMixin):
         ]
         return self.keops_mmv(X1, X2, v, out, formula, aliases, other_vars, opt)
 
-    def extra_mem(self, is_differentiable, is_sparse, dtype, density1=None, density2=None) -> dict[str, float]:
-        return _dot_kernel_extra_mem(is_differentiable, is_sparse)
+    def extra_mem(self, is_differentiable, dtype) -> dict[str, float]:
+        return _dot_kernel_extra_mem(is_differentiable)
 
     def detach(self) -> "LinearKernel":
         return LinearKernel(beta=self.beta.detach(), gamma=self.gamma.detach(), opt=self.params)
-
-    def compute_sparse(
-        self, X1: SparseTensor, X2: SparseTensor, out: torch.Tensor, diag: bool, **kwargs
-    ) -> torch.Tensor:
-        return linear_core_sparse(X1, X2, out, diag, beta=self.beta, gamma=self.gamma)
 
     def __str__(self):
         return f"LinearKernel(beta={self.beta}, gamma={self.gamma})"
@@ -257,18 +199,13 @@ class PolynomialKernel(DiffKernel, KeopsKernelMixin):
 
         return self.keops_mmv(X1, X2, v, out, formula, aliases, other_vars, opt)
 
-    def extra_mem(self, is_differentiable, is_sparse, dtype, density1=None, density2=None) -> dict[str, float]:
-        return _dot_kernel_extra_mem(is_differentiable, is_sparse)
+    def extra_mem(self, is_differentiable, dtype) -> dict[str, float]:
+        return _dot_kernel_extra_mem(is_differentiable)
 
     def detach(self) -> "PolynomialKernel":
         return PolynomialKernel(
             beta=self.beta.detach(), gamma=self.gamma.detach(), degree=self.degree.detach(), opt=self.params
         )
-
-    def compute_sparse(
-        self, X1: SparseTensor, X2: SparseTensor, out: torch.Tensor, diag: bool, **kwargs
-    ) -> torch.Tensor:
-        return polynomial_core_sparse(X1, X2, out, diag, beta=self.beta, gamma=self.gamma, degree=self.degree)
 
     def __str__(self):
         return f"PolynomialKernel(beta={self.beta}, gamma={self.gamma}, degree={self.degree})"
@@ -327,16 +264,11 @@ class SigmoidKernel(DiffKernel, KeopsKernelMixin):
             )
         return super()._decide_dmmv_impl(X1, X2, v, w, opt)
 
-    def extra_mem(self, is_differentiable, is_sparse, dtype, density1=None, density2=None) -> dict[str, float]:
-        return _dot_kernel_extra_mem(is_differentiable, is_sparse)
+    def extra_mem(self, is_differentiable, dtype) -> dict[str, float]:
+        return _dot_kernel_extra_mem(is_differentiable)
 
     def detach(self) -> "SigmoidKernel":
         return SigmoidKernel(beta=self.beta, gamma=self.gamma, opt=self.params)
-
-    def compute_sparse(
-        self, X1: SparseTensor, X2: SparseTensor, out: torch.Tensor, diag: bool, **kwargs
-    ) -> torch.Tensor:
-        return sigmoid_core_sparse(X1, X2, out, diag, beta=self.beta, gamma=self.gamma)
 
     def __str__(self):
         return f"SigmoidKernel(beta={self.beta}, gamma={self.gamma})"

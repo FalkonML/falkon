@@ -2,9 +2,7 @@ import math
 
 import numpy as np
 import torch
-import torch.multiprocessing
 
-from falkon.sparse.sparse_tensor import SparseTensor
 
 __all__ = (
     "select_dim_over_n",
@@ -15,7 +13,6 @@ __all__ = (
     "calc_gpu_block_sizes",
     "choose_fn",
     "sizeof_dtype",
-    "check_sparse",
     "check_same_dtype",
     "check_same_device",
 )
@@ -237,11 +234,7 @@ def sizeof_dtype(dtype: torch.dtype | np.dtype | type) -> int:
     raise TypeError(f"Dtype {dtype} not valid")
 
 
-def check_sparse(*args: torch.Tensor | SparseTensor) -> list[bool]:
-    return [isinstance(t, SparseTensor) for t in args]
-
-
-def check_same_dtype(*args: torch.Tensor | SparseTensor | None) -> bool:
+def check_same_dtype(*args: torch.Tensor | None) -> bool:
     dt = None
     all_equal = True
 
@@ -255,7 +248,7 @@ def check_same_dtype(*args: torch.Tensor | SparseTensor | None) -> bool:
     return all_equal
 
 
-def check_same_device(*args: None | torch.Tensor | SparseTensor) -> bool:
+def check_same_device(*args: None | torch.Tensor) -> bool:
     dev = None
     for t in args:
         if t is None:

@@ -17,7 +17,6 @@ The main features of Falkon are:
  * *Full multi-GPU support* - All compute-intensive parts of the algorithms are multi-GPU capable.
  * *Extreme scalability* - Unlike other kernel solvers, we keep memory usage in check. We have tested the library with
    datasets of billions of points.
- * *Sparse data support*
  * *Scikit-learn integration* - Our estimators follow the scikit-learn API
 
 For more details about the algorithms used, you can read :ref:`our paper <flk_1>`, or look at the source code

@@ -2,7 +2,6 @@ import torch
 
 from falkon.la_helpers import copy_triang, mul_triang, trsm, vec_mul_triang
 from falkon.options import FalkonOptions
-from falkon.sparse.sparse_tensor import SparseTensor
 from falkon.utils import TicToc, decide_cuda
 from falkon.utils.helpers import check_same_device
 from falkon.utils.tensor_helpers import create_fortran, create_same_stride, is_f_contig
@@ -64,7 +63,7 @@ class FalkonPreconditioner(Preconditioner):
         self.dT: torch.Tensor | None = None
         self.dA: torch.Tensor | None = None
 
-    def check_inputs(self, X: torch.Tensor | SparseTensor, weight_vec: torch.Tensor | None = None):
+    def check_inputs(self, X: torch.Tensor, weight_vec: torch.Tensor | None = None):
         if X.is_cuda and not self._use_cuda:
             raise RuntimeError("use_cuda is set to False, but data is CUDA tensor. Check your options.")
         if weight_vec is not None and not check_same_device(X, weight_vec):
@@ -75,21 +74,18 @@ class FalkonPreconditioner(Preconditioner):
                 f"Found instead {weight_vec.shape[0]}, {X.shape[0]}."
             )
 
-    def init_kernel_mat(self, X) -> torch.Tensor:
+    def init_kernel_mat(self, X: torch.Tensor) -> torch.Tensor:
         dtype = X.dtype
         dev = X.device
         M = X.size(0)
         with TicToc("Kernel", debug=self.params.debug):
-            if isinstance(X, torch.Tensor):
-                C = create_same_stride((M, M), X, dtype=dtype, device=dev, pin_memory=self._use_cuda)
-            else:  # If sparse tensor we need fortran for kernel calculation
-                C = create_fortran((M, M), dtype=dtype, device=dev, pin_memory=self._use_cuda)
+            C = create_same_stride((M, M), X, dtype=dtype, device=dev, pin_memory=self._use_cuda)
             self.kernel(X, X, out=C, opt=self.params)
         if not is_f_contig(C):
             C = C.T
         return C
 
-    def init(self, X: torch.Tensor | SparseTensor, weight_vec: torch.Tensor | None = None):
+    def init(self, X: torch.Tensor, weight_vec: torch.Tensor | None = None):
         """Initialize the preconditioner matrix.
 
         This method must be called before the preconditioner can be used.

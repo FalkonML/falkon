@@ -4,7 +4,6 @@ import torch
 
 from falkon.la_helpers import copy_triang, mul_triang, trsm, vec_mul_triang
 from falkon.options import FalkonOptions
-from falkon.sparse.sparse_tensor import SparseTensor
 from falkon.utils import TicToc, decide_cuda
 from falkon.utils.helpers import choose_fn
 from falkon.utils.tensor_helpers import create_fortran, create_same_stride, is_f_contig
@@ -94,22 +93,19 @@ class LogisticPreconditioner(Preconditioner):
         if Y.shape[1] != 1:
             raise ValueError("Logistic preconditioner can only deal with 1D outputs.")
 
-    def init_kernel_mat(self, X) -> torch.Tensor:
+    def init_kernel_mat(self, X: torch.Tensor) -> torch.Tensor:
         dtype = X.dtype
         dev = X.device
         M = X.size(0)
         with TicToc("Kernel", debug=self.params.debug):
-            if isinstance(X, torch.Tensor):
-                C = create_same_stride((M, M), X, dtype=dtype, device=dev, pin_memory=self._use_cuda)
-            else:  # If sparse tensor we need fortran for kernel calculation
-                C = create_fortran((M, M), dtype=dtype, device=dev, pin_memory=self._use_cuda)
+            C = create_same_stride((M, M), X, dtype=dtype, device=dev, pin_memory=self._use_cuda)
             self.kernel(X, X, out=C, opt=self.params)
         if not is_f_contig(C):
             C = C.T
         return C
 
     def init(
-        self, X: torch.Tensor | SparseTensor, Y: torch.Tensor, alpha: torch.Tensor, penalty: float, N: int
+        self, X: torch.Tensor, Y: torch.Tensor, alpha: torch.Tensor, penalty: float, N: int
     ) -> None:
         """Initialize the preconditioner matrix.
 

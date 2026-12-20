@@ -2,9 +2,8 @@ import numpy as np
 import pytest
 import torch
 
-import falkon
 from falkon.center_selection import UniformSelector
-from falkon.tests.gen_random import gen_random, gen_sparse_matrix
+from falkon.tests.gen_random import gen_random
 from falkon.utils import decide_cuda
 
 M = 500
@@ -74,33 +73,6 @@ def test_great_m(colmaj_arr):
     assert centers.dtype == colmaj_arr.dtype
     assert centers.device == colmaj_arr.device
     centers, idx = uniform_sel.select_indices(colmaj_arr, None)
-    assert centers.device == idx.device
-    assert idx.dtype == torch.long
-    assert len(idx) == centers.shape[0]
-
-
-def test_sparse_csr(uniform_sel):
-    sparse_csr = gen_sparse_matrix(M, D, np.float32, 0.01)
-    centers: falkon.sparse.SparseTensor = uniform_sel.select(sparse_csr, None)
-    assert centers.size() == (num_centers, D), "UniformSel did not output correct size"
-    assert centers.is_csr is True, "UniformSel did not preserve sparsity correctly"
-    assert centers.dtype == sparse_csr.dtype
-    assert centers.device == sparse_csr.device
-    centers, idx = uniform_sel.select_indices(sparse_csr, None)
-    assert centers.device == idx.device
-    assert idx.dtype == torch.long
-    assert len(idx) == centers.shape[0]
-
-
-def test_sparse_csc():
-    uniform_sel = UniformSelector(np.random.default_rng(0), num_centers=5)
-    sparse_csc = gen_sparse_matrix(M, D, np.float32, 0.01).transpose_csc()
-    centers: falkon.sparse.SparseTensor = uniform_sel.select(sparse_csc, None)
-    assert centers.size() == (5, M), "UniformSel did not output correct size"
-    assert centers.is_csc is True, "UniformSel did not preserve sparsity correctly"
-    assert centers.dtype == sparse_csc.dtype
-    assert centers.device == sparse_csc.device
-    centers, idx = uniform_sel.select_indices(sparse_csc, None)
     assert centers.device == idx.device
     assert idx.dtype == torch.long
     assert len(idx) == centers.shape[0]

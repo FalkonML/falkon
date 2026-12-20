@@ -7,8 +7,6 @@ from torch import nn
 
 import falkon
 from falkon.kernels import Kernel
-from falkon.sparse import SparseTensor
-from falkon.utils.helpers import check_sparse
 
 
 class DiffKernel(Kernel, abc.ABC):
@@ -126,8 +124,8 @@ class DiffKernel(Kernel, abc.ABC):
 
     def dmmv(
         self,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         v: torch.Tensor | None,
         w: torch.Tensor | None,
         out: torch.Tensor | None = None,
@@ -138,8 +136,7 @@ class DiffKernel(Kernel, abc.ABC):
         if opt is not None:
             params = dataclasses.replace(self.params, **dataclasses.asdict(opt))
         dmmv_impl = self._decide_dmmv_impl(X1, X2, v, w, params)
-        sparsity = check_sparse(X1, X2)
-        diff = (not any(sparsity)) and any(
+        diff = any(
             t.requires_grad for t in [X1, X2, v, w] + list(self.diff_params.values()) if t is not None
         )
         return dmmv_impl(X1, X2, v, w, self, out, diff, params)

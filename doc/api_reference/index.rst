@@ -14,6 +14,5 @@ API Reference
     optimization
     outofcore
     mmv_ops
-    sparse
     center_selector
     hopt

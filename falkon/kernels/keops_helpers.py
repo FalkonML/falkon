@@ -5,7 +5,6 @@ import torch
 
 from falkon.kernels import Kernel
 from falkon.options import FalkonOptions, KeopsOptions
-from falkon.sparse import SparseTensor
 from falkon.utils.switches import decide_keops
 
 __all__ = (
@@ -15,8 +14,8 @@ __all__ = (
 
 
 def should_use_keops(
-    T1: torch.Tensor | SparseTensor,
-    T2: torch.Tensor | SparseTensor,
+    T1: torch.Tensor,
+    T2: torch.Tensor,
     opt: KeopsOptions,
 ) -> bool:
     """Check whether the conditions to use KeOps for mmv operations are satisfied
@@ -33,13 +32,10 @@ def should_use_keops(
     Returns
     -------
     Whether KeOps will be used for MMV operations. The decision is based on the options, and
-    on the inputs. In particular, if inputs are sparse or high-dimensional, KeOps does not work
+    on the inputs. In particular, if inputs are high-dimensional, KeOps does not work
     (or is too slow) and this function returns `False`. Further, if KeOps is not installed
     then this function will return `False`.
     """
-    # No handling of sparse tensors
-    if not isinstance(T1, torch.Tensor) or not isinstance(T2, torch.Tensor) or T1.is_sparse or T2.is_sparse:
-        return False
     # No handling if keops is not installed correctly or 'keops_active' is 'no'
     if not decide_keops(opt):
         return False
@@ -250,8 +246,8 @@ class KeopsKernelMixin(Kernel, abc.ABC):
     # noinspection PyUnusedLocal
     def keops_can_handle_mmv(
         self,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         v: torch.Tensor,
         opt: FalkonOptions,
     ) -> bool:
@@ -259,8 +255,8 @@ class KeopsKernelMixin(Kernel, abc.ABC):
 
     def keops_can_handle_dmmv(
         self,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         v: torch.Tensor,
         w: torch.Tensor,
         opt: FalkonOptions,

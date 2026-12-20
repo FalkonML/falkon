@@ -170,7 +170,6 @@ except ImportError:
         extra_ldflags += [
             f"-L{TORCH_LIB_PATH}",
             f"-Wl,-rpath{TORCH_LIB_PATH}",
-            "-lcusparse",
             "-lcublas",
             "-lcusolver",
         ]

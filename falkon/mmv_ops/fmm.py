@@ -7,16 +7,15 @@ import torch.cuda as tcd
 import falkon
 from falkon.mmv_ops.utils import _call_direct, _check_contiguity, _extract_flat, _get_gpu_info, _start_wait_processes
 from falkon.options import BaseOptions
-from falkon.sparse.sparse_tensor import SparseTensor
 from falkon.utils.device_copy import copy
 from falkon.utils.helpers import calc_gpu_block_sizes, select_dim_over_nm, sizeof_dtype
-from falkon.utils.tensor_helpers import create_fortran, create_same_stride
+from falkon.utils.tensor_helpers import create_same_stride
 
 
 @dataclass(frozen=True)
 class ArgsFmm:
-    X1: torch.Tensor | SparseTensor
-    X2: torch.Tensor | SparseTensor
+    X1: torch.Tensor
+    X2: torch.Tensor
     out: torch.Tensor
     kernel: "falkon.kernels.Kernel"
     gpu_dtype: torch.dtype
@@ -41,14 +40,12 @@ def mm_run_starter(proc_idx, queue, device_id):
     # decide ooc: if ooc, data and computation devices are different
     is_ooc = dev.type != X1.device.type
     change_dtype = computation_dtype != X1.dtype
-    is_sparse = isinstance(X1, SparseTensor) and isinstance(X2, SparseTensor)
 
     avail_mem = max_mem / sizeof_dtype(computation_dtype)
-    extra_mem = kernel.extra_mem(is_differentiable=differentiable, is_sparse=is_sparse, dtype=X1.dtype)
+    extra_mem = kernel.extra_mem(is_differentiable=differentiable, dtype=X1.dtype)
 
     if differentiable:
         diff_coef_nm = 10
-        assert not is_sparse, "Sparse + differentiable mmvs are not supported"
         n, m = select_dim_over_nm(
             max_n=X1.shape[0],
             max_m=X2.shape[0],
@@ -61,38 +58,6 @@ def mm_run_starter(proc_idx, queue, device_id):
             rest=extra_mem.get("d", 0),
             max_mem=avail_mem,
         )
-    elif is_sparse:
-        if is_ooc or change_dtype:
-            # coef_nm = 3 because: assume density of output == 1, then 2*nm are necessary for the
-            # output stored as CSR, + 1 for the dense output.
-            # also note that the chunk of matrix `m2` gets transposed then copied on device, hence
-            # it needs 2 * D * M * density elements.
-            n, m = select_dim_over_nm(
-                max_n=X1.shape[0],
-                max_m=X2.shape[0],
-                d=X1.shape[1],
-                coef_nd=2 * X1.density,
-                coef_md=2 * X2.density,
-                coef_nm=3,
-                coef_n=0,
-                coef_m=0,
-                rest=0,
-                max_mem=avail_mem,
-            )
-        else:
-            # No allocation will be performed by us. Only in-kernel stuff.
-            n, m = select_dim_over_nm(
-                max_n=X1.shape[0],
-                max_m=X2.shape[0],
-                d=X1.shape[1],
-                coef_nd=0,
-                coef_md=0,
-                coef_nm=0,
-                coef_n=0,
-                coef_m=0,
-                rest=0,
-                max_mem=avail_mem,
-            )
     else:
         if is_ooc or change_dtype:
             # Need to allocate extra buffers for data-type change, or device change
@@ -138,20 +103,6 @@ def mm_run_starter(proc_idx, queue, device_id):
             kwargs_m1=a.kwargs_m1,
             kwargs_m2=a.kwargs_m2,
         )
-    elif is_sparse:
-        return sparse_mm_run_thread(
-            X1,
-            X2,
-            out,
-            kernel,
-            n,
-            m,
-            computation_dtype,
-            dev,
-            tid=proc_idx,
-            kwargs_m1=a.kwargs_m1,
-            kwargs_m2=a.kwargs_m2,
-        )
     else:
         return mm_run_thread(
             X1,
@@ -166,132 +117,6 @@ def mm_run_starter(proc_idx, queue, device_id):
             kwargs_m1=a.kwargs_m1,
             kwargs_m2=a.kwargs_m2,
         )
-
-
-def sparse_mm_run_thread(
-    m1: SparseTensor,
-    m2: SparseTensor,
-    out: torch.Tensor,
-    kernel: "falkon.kernels.Kernel",
-    n: int,
-    m: int,
-    comp_dt: torch.dtype,
-    dev: torch.device,
-    tid: int,
-    kwargs_m1: dict[str, torch.Tensor],
-    kwargs_m2: dict[str, torch.Tensor],
-):
-    """Inner loop to compute (part of) a kernel matrix for two sparse input tensors
-
-    Parameters
-    ----------
-    m1
-        Left input tensor for computing the kernel
-    m2
-        Right input tensor for computing the kernel
-    out
-        Output dense matrix in which to store the result
-    kernel
-        Kernel object, used for computing the kernel. This must implement the
-        :meth:`falkon.kernels.kernel.Kernel.compute_sparse` method.
-    n
-        Block size for the first axis of `m1`
-    m
-        Block size for the first ais of `m2`
-    comp_dt
-        Data-type in which to run the actual calculations (may be different from the data-type
-        of `m1` or `m2`).
-    dev
-        Device on which to run the calculations
-    tid
-        Thread ID. If on the main thread this will be -1
-    kwargs_m1
-        Keyword arguments containing tensors which should be split along with ``m1``.
-        For example this could be a set of indices corresponding to ``m1``, which are then
-        correctly split and available in the kernel computation.
-    kwargs_m2
-        Keyword arguments containing tensors which should be split along with ``m2``.
-        For example this could be a set of indices corresponding to ``m2``, which are then
-        correctly split and available in the kernel computation.
-
-    Returns
-    -------
-    out : torch.Tensor
-        The kernel matrix. Should use the same underlying storage as the parameter `out`.
-    """
-    is_ooc = dev.type != m1.device.type
-    change_dtype = comp_dt != m1.dtype
-    N, D = m1.shape
-    M = m2.shape[0]
-
-    """ Initialize extra buffers """
-    has_gpu_bufs = is_ooc or change_dtype
-    dev_nm = None
-    if has_gpu_bufs:
-        dev_nm = create_same_stride((n, m), out, comp_dt, dev)
-
-    """ Run splitting along N, M """
-    with ExitStack() as stack, torch.inference_mode():
-        stream = None
-        if dev.type == "cuda":
-            stream = tcd.current_stream(dev) if tid == -1 else tcd.Stream(dev)
-            stack.enter_context(tcd.device(dev))
-            stack.enter_context(tcd.stream(stream))
-
-        for j in range(0, M, m):
-            lenj = min(m, M - j)
-            c_kwargs_m2 = {k: v[j:lenj] for k, v in kwargs_m2.items()}
-
-            c_m2 = m2.narrow_rows(j, lenj).to(dtype=comp_dt)
-            # On CUDA the second argument to apply (a Sparse*Sparse multiplication) must be
-            # in CSR format, which is generally inefficient (given D might be large). On CPU this
-            # is not necessary, so we avoid it.
-            if dev.type == "cuda":  # Note that CUDA-incore is not allowed to happen.
-                c_dev_m2 = (
-                    SparseTensor.from_scipy(c_m2.transpose_csc().to_scipy().tocsr(copy=False))
-                    .index_to_int()
-                    .to(device=dev, non_blocking=True)
-                )
-            else:
-                c_dev_m2 = c_m2.transpose_csc()
-
-            for i in range(0, N, n):
-                leni = min(n, N - i)
-                c_kwargs_m1 = {k: v[i:leni] for k, v in kwargs_m1.items()}
-
-                c_m1 = m1.narrow_rows(i, leni).to(dtype=comp_dt)
-                if dev.type == "cuda":
-                    c_dev_m1 = c_m1.index_to_int().to(device=dev, non_blocking=True)
-                else:
-                    c_dev_m1 = c_m1
-
-                if has_gpu_bufs:
-                    c_dev_out = dev_nm[:leni, :lenj]
-                else:
-                    c_dev_out = out[i : i + leni, j : j + lenj]
-                c_dev_out.fill_(0.0)
-                c_dev_out = kernel.compute_sparse(
-                    c_dev_m1,
-                    c_dev_m2,
-                    c_dev_out,
-                    diag=False,
-                    X1_csr=c_m1,
-                    X2_csr=c_m2,
-                    **c_kwargs_m1,
-                    **c_kwargs_m2,
-                )
-
-                # Copy back to host
-                if has_gpu_bufs:
-                    copy(
-                        c_dev_out,
-                        out[i : i + leni, j : j + lenj],
-                        non_blocking=True,
-                        allow_dtype_change=True,
-                    )
-            if tid != -1 and stream is not None:
-                stream.synchronize()
-    return out
 
 
 def mm_run_thread(
@@ -486,10 +311,7 @@ class KernelMmFnFull(torch.autograd.Function):
             bwidth = block_sizes[i + 1] - block_sizes[i]
             if bwidth <= 0:
                 continue
-            if isinstance(X1, SparseTensor):
-                X1_block = X1.narrow_rows(block_sizes[i], bwidth)
-            else:
-                X1_block = X1.narrow(0, block_sizes[i], bwidth)
+            X1_block = X1.narrow(0, block_sizes[i], bwidth)
             c_kwargs_m1 = {}
             if kwargs_m1 is not None:
                 c_kwargs_m1 = {k: v[block_sizes[i] : block_sizes[i] + bwidth] for k, v in kwargs_m1.items()}
@@ -527,8 +349,6 @@ class KernelMmFnFull(torch.autograd.Function):
         kwargs_m1: dict[str, torch.Tensor] | None,
         kwargs_m2: dict[str, torch.Tensor] | None,
     ):
-        if isinstance(X1, SparseTensor):
-            raise NotImplementedError("In-core, sparse fmm not implemented. Use the out-of-core version instead.")
         data_dev = X1.device
         gpu_info = _get_gpu_info(options, slack=options.memory_slack)
         single_gpu_info = [g for g in gpu_info if g.Id == data_dev.index][0]
@@ -553,7 +373,6 @@ class KernelMmFnFull(torch.autograd.Function):
         out,
         kernel: "falkon.kernels.Kernel",
         diff: bool,
-        sparse: bool,
         kwargs_m1: dict[str, torch.Tensor] | None,
         kwargs_m2: dict[str, torch.Tensor] | None,
     ) -> torch.Tensor:
@@ -565,11 +384,7 @@ class KernelMmFnFull(torch.autograd.Function):
                 out_.requires_grad_()
             return out_.dot(out)
         else:
-            if sparse:
-                # TODO: This is likely to fail due to missing kwargs on distance_kernels
-                return kernel.compute_sparse(X1, X2, out, diag=True, **kwargs_m1, **kwargs_m2)
-            else:
-                return kernel.compute(X1, X2, out, diag=True, **kwargs_m1, **kwargs_m2)
+            return kernel.compute(X1, X2, out, diag=True, **kwargs_m1, **kwargs_m2)
 
     @staticmethod
     def forward(
@@ -580,19 +395,15 @@ class KernelMmFnFull(torch.autograd.Function):
         kwargs_m2: dict[str, torch.Tensor] | None,
         out: torch.Tensor | None,
         diag: bool,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         *kernel_params,
     ):
         opt = opt if opt else BaseOptions()
-        is_sparse = isinstance(X1, SparseTensor)
-        if is_sparse:
-            differentiable = False
-        else:
-            _check_contiguity((X1, "X1"), (X2, "X2"), (out, "out"))
-            differentiable = isinstance(kernel, falkon.kernels.DiffKernel) and any(
-                t.requires_grad for t in [X1, X2] + [*kernel_params]
-            )
+        _check_contiguity((X1, "X1"), (X2, "X2"), (out, "out"))
+        differentiable = isinstance(kernel, falkon.kernels.DiffKernel) and any(
+            t.requires_grad for t in [X1, X2] + [*kernel_params]
+        )
 
         N = X1.shape[0]
         M = X2.shape[0]
@@ -600,21 +411,13 @@ class KernelMmFnFull(torch.autograd.Function):
         comp_dev_type = "cpu" if opt.use_cpu or not torch.cuda.is_available() else "cuda"
         if out is None:
             out_size = (N,) if diag else (N, M)
-            if is_sparse:
-                out = create_fortran(
-                    out_size,
-                    dtype=X1.dtype,
-                    device=data_dev,
-                    pin_memory=data_dev.type != "cuda" and comp_dev_type == "cuda",
-                )
-            else:
-                out = create_same_stride(
-                    out_size,
-                    X1,
-                    X1.dtype,
-                    device=data_dev,
-                    pin_memory=data_dev.type != "cuda" and comp_dev_type == "cuda",
-                )
+            out = create_same_stride(
+                out_size,
+                X1,
+                X1.dtype,
+                device=data_dev,
+                pin_memory=data_dev.type != "cuda" and comp_dev_type == "cuda",
+            )
         # If float32 we need to upcast to float64 to avoid numerical precision errors in the kernel
         comp_dtype = X1.dtype
         if sizeof_dtype(comp_dtype) < 8 and opt.no_single_kernel:
@@ -622,7 +425,7 @@ class KernelMmFnFull(torch.autograd.Function):
 
         with torch.inference_mode():
             if diag:
-                out = KernelMmFnFull.run_diag(X1, X2, out, kernel, False, is_sparse, kwargs_m1, kwargs_m2)
+                out = KernelMmFnFull.run_diag(X1, X2, out, kernel, False, kwargs_m1, kwargs_m2)
             elif comp_dev_type == "cpu" and data_dev.type == "cpu":
                 out = KernelMmFnFull.run_cpu_cpu(X1, X2, out, kernel, comp_dtype, opt, False, kwargs_m1, kwargs_m2)
             elif comp_dev_type == "cuda" and data_dev.type == "cuda":
@@ -655,8 +458,7 @@ class KernelMmFnFull(torch.autograd.Function):
         # We must rerun MM in differentiable mode this time.
         with torch.autograd.enable_grad():
             if ctx.diag:
-                # TODO: Handle sparsity better
-                out = KernelMmFnFull.run_diag(X1, X2, outputs, ctx.kernel, True, False, ctx.kwargs_m1, ctx.kwargs_m2)
+                out = KernelMmFnFull.run_diag(X1, X2, outputs, ctx.kernel, True, ctx.kwargs_m1, ctx.kwargs_m2)
             elif comp_dev_type == "cpu" and data_dev.type == "cpu":
                 out = KernelMmFnFull.run_cpu_cpu(
                     X1, X2, outputs, ctx.kernel, ctx.comp_dtype, ctx.opt, True, ctx.kwargs_m1, ctx.kwargs_m2
@@ -700,8 +502,8 @@ def fmm(
     opt: BaseOptions | None,
     out: torch.Tensor | None,
     diag: bool,
-    X1: torch.Tensor | SparseTensor,
-    X2: torch.Tensor | SparseTensor,
+    X1: torch.Tensor,
+    X2: torch.Tensor,
     kwargs_m1: dict[str, torch.Tensor] | None = None,
     kwargs_m2: dict[str, torch.Tensor] | None = None,
 ) -> torch.Tensor:

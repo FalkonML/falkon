@@ -198,7 +198,6 @@ def run_keops_mmv(
     out = create_output_mat(
         out,
         data_devs,
-        is_sparse=False,
         shape=(N, T),
         dtype=X1.dtype,
         comp_dev_type=comp_dev_type,

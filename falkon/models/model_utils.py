@@ -9,12 +9,11 @@ from sklearn import base
 import falkon
 from falkon import FalkonOptions
 from falkon.kernels.keops_helpers import should_use_keops
-from falkon.sparse import SparseTensor
 from falkon.utils import check_random_generator, decide_cuda, devices
 from falkon.utils.helpers import check_same_dtype, sizeof_dtype
 from falkon.utils.tensor_helpers import is_f_contig
 
-_tensor_type = torch.Tensor | SparseTensor
+_tensor_type = torch.Tensor
 
 
 class FalkonBase(base.BaseEstimator, ABC):

@@ -48,7 +48,6 @@ nitpick_ignore = [
     ('py:attr', 'falkon.options.FalkonOptions.no_single_kernel'),
     ('py:attr', 'falkon.options.FalkonOptions.use_cpu'),
     ('py:attr', 'FalkonOptions.use_cpu'),
-    ('py:class', "'SparseTensor'"),
     ('py:class', 'NoneType'),
     ('py:class', 'default=True'),
     ('py:class', 'default "auto"'),
@@ -74,7 +73,7 @@ napoleon_numpy_docstring = True
 napoleon_google_docstring = False
 napoleon_use_rtype = False
 napoleon_type_alias = {
-    '_tensor_type': "Union[torch.Tensor, SparseTensor]",
+    '_tensor_type': "Union[torch.Tensor]",
 }
 
 
