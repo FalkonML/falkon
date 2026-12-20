@@ -19,14 +19,6 @@ def _make_lazy_cuda_func(name: str) -> Callable:
 
     return call_cuda
 
-
-# Sparse matrices
-spspmm = _make_lazy_cuda_func("spspmm")
-csr2dense = _make_lazy_cuda_func("csr2dense")
-sparse_row_norm_sq = _make_lazy_cuda_func("sparse_square_norm")
-sparse_row_norm = _make_lazy_cuda_func("sparse_norm")
-sparse_bdot = _make_lazy_cuda_func("sparse_bdot")
-
 # Wrappers
 cusolver_potrf_buffer_size = _make_lazy_cuda_func("cusolver_potrf_buffer_size")
 cusolver_potrf = _make_lazy_cuda_func("cusolver_potrf")

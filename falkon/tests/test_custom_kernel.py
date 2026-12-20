@@ -54,10 +54,6 @@ class BasicLinearKernel(Kernel):
 
         return out
 
-    def compute_sparse(self, X1, X2, out, diag, **kwargs) -> torch.Tensor:
-        raise NotImplementedError("Sparse not implemented")
-
-
 def basic_linear_kernel(X1, X2, lengthscale):
     return (X1 * lengthscale) @ X2.T
 
@@ -125,9 +121,6 @@ class BasicLinearKernelWithKwargs(Kernel):
         out = torch.matmul(scaled_X1, X2_.T, out=out)
 
         return out
-
-    def compute_sparse(self, X1, X2, out, diag, **kwargs) -> torch.Tensor:
-        raise NotImplementedError("Sparse not implemented")
 
 
 def basic_linear_kernel_with_kwargs(X1, X2, indices_x1, indices_x2, lengthscale):

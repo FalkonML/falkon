@@ -6,9 +6,7 @@ import torch
 from falkon.mmv_ops.fmm import fmm
 from falkon.mmv_ops.fmmv import fdmmv, fmmv
 from falkon.options import FalkonOptions
-from falkon.sparse import SparseTensor
-from falkon.utils.helpers import check_same_device, check_same_dtype, check_sparse
-
+from falkon.utils.helpers import check_same_device, check_same_dtype
 
 class Kernel(torch.nn.Module, ABC):
     """Abstract kernel class. Kernels should inherit from this class, overriding appropriate methods.
@@ -21,8 +19,7 @@ class Kernel(torch.nn.Module, ABC):
     There are several abstract methods which should be implemented, depending on the kind of operations
     which are supported by the implementing kernel.
 
-    The :meth:`compute` method should compute the kernel matrix, without concerns for differentiability,
-    while the :meth:`compute_sparse` method is used to compute the kernel for sparse input matrices.
+    The :meth:`compute` method should compute the kernel matrix.
 
     Parameters
     ----------
@@ -213,19 +210,16 @@ class Kernel(torch.nn.Module, ABC):
 
         Notes
         -----
-        This function decides based on the inputs: if the inputs are sparse, it will choose
-        the sparse implementations; if CUDA is detected, it will choose the CUDA implementation;
+        This function decides based on the inputs: if CUDA is detected, 
+        it will choose the CUDA implementation;
         otherwise it will simply choose the basic CPU implementation.
         """
-        sparsity = check_sparse(X1, X2)
-        if not all(sparsity) and any(sparsity):
-            raise ValueError("Either all or none of 'X1', 'X2' must be sparse.")
         return fmm
 
     def mmv(
         self,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         v: torch.Tensor,
         out: torch.Tensor | None = None,
         opt: FalkonOptions | None = None,
@@ -296,8 +290,8 @@ class Kernel(torch.nn.Module, ABC):
 
     def _decide_mmv_impl(
         self,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         v: torch.Tensor,
         opt: FalkonOptions,
     ):
@@ -323,19 +317,16 @@ class Kernel(torch.nn.Module, ABC):
 
         Notes
         -----
-        This function decides based on the inputs: if the inputs are sparse, it will choose
-        the sparse implementations; if CUDA is detected, it will choose the CUDA implementation;
+        This function decides based on the inputs: if CUDA is detected, 
+        it will choose the CUDA implementation;
         otherwise it will simply choose the basic CPU implementation.
         """
-        sparsity = check_sparse(X1, X2)
-        if not all(sparsity) and any(sparsity):
-            raise ValueError("Either all or none of 'X1', 'X2' must be sparse.")
         return fmmv
 
     def dmmv(
         self,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         v: torch.Tensor | None,
         w: torch.Tensor | None,
         out: torch.Tensor | None = None,
@@ -417,8 +408,8 @@ class Kernel(torch.nn.Module, ABC):
 
     def _decide_dmmv_impl(
         self,
-        X1: torch.Tensor | SparseTensor,
-        X2: torch.Tensor | SparseTensor,
+        X1: torch.Tensor,
+        X2: torch.Tensor,
         v: torch.Tensor | None,
         w: torch.Tensor | None,
         opt: FalkonOptions,
@@ -448,13 +439,10 @@ class Kernel(torch.nn.Module, ABC):
 
         Notes
         -----
-        This function decides based on the inputs: if the inputs are sparse, it will choose
-        the sparse implementations; if CUDA is detected, it will choose the CUDA implementation;
+        This function decides based on the inputs: if CUDA is detected, 
+        it will choose the CUDA implementation;
         otherwise it will simply choose the basic CPU implementation.
         """
-        sparsity = check_sparse(X1, X2)
-        if not all(sparsity) and any(sparsity):
-            raise ValueError("Either all or none of 'X1', 'X2' must be sparse.")
         return fdmmv
 
     @abstractmethod
@@ -499,46 +487,7 @@ class Kernel(torch.nn.Module, ABC):
         """
         pass
 
-    @abstractmethod
-    def compute_sparse(
-        self,
-        X1: SparseTensor,
-        X2: SparseTensor,
-        out: torch.Tensor,
-        diag: bool,
-        **kwargs,
-    ) -> torch.Tensor:
-        """
-        Compute the kernel matrix of ``X1`` and ``X2`` which are two sparse matrices, storing the output
-        in the dense matrix ``out``.
-
-        Parameters
-        ----------
-        X1 : SparseTensor
-            The left matrix for computing the kernel
-        X2 : SparseTensor
-            The right matrix for computing the kernel
-        out : torch.Tensor
-            The output matrix into which implementing classes should store the kernel.
-        diag : bool
-            If true, ``X1`` and ``X2`` have the same shape, and only the diagonal of ``k(X1, X2)``
-            is to be computed and stored in ``out``.
-        kwargs
-            Additional keyword arguments which some sparse implementations might require. Currently
-            the keyword arguments passed by the :func:`falkon.mmv_ops.fmmv.sparse_mmv_run_thread`
-            and :func:`falkon.mmv_ops.fmm.sparse_mm_run_thread` functions are:
-
-            - ``X1_csr`` : the ``X1`` matrix in CSR format
-            - ``X2_csr`` : the ``X2`` matrix in CSR format
-
-        Returns
-        -------
-        out : torch.Tensor
-            The kernel matrix. Should use the same underlying storage as the parameter ``out``.
-        """
-        pass
-
-    def extra_mem(self, is_differentiable, is_sparse, dtype, density1=None, density2=None) -> dict[str, float]:
+    def extra_mem(self, is_differentiable, dtype) -> dict[str, float]:
         """Compute the amount of extra memory which will be needed when computing this kernel.
 
         Often kernel computation needs some extra memory allocations. To avoid using too large
@@ -558,10 +507,7 @@ class Kernel(torch.nn.Module, ABC):
         Parameters
         ----------
         is_differentiable : bool
-        is_sparse : bool
         dtype: torch.dtype or np.dtype
-        density1 : float or None
-        density2 : float or None
 
         Returns
         -------

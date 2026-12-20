@@ -11,7 +11,6 @@ import falkon
 from falkon.models.model_utils import FalkonBase
 from falkon.options import FalkonOptions
 from falkon.preconditioner import FalkonPreconditioner
-from falkon.sparse import SparseTensor
 from falkon.utils import TicToc
 from falkon.utils.devices import get_device_info
 
@@ -146,7 +145,7 @@ class Falkon(FalkonBase):
 
     def init_pc(
         self,
-        ny_points: Tensor | SparseTensor,
+        ny_points: Tensor,
         use_cuda_pc: bool,
         X: Tensor,
         Y: Tensor,

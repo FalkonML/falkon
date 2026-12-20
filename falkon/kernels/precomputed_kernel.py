@@ -4,7 +4,6 @@ from torch import Tensor
 from falkon.kernels import Kernel
 from falkon.mmv_ops.fmmv_incore import incore_fdmmv, incore_fmmv
 from falkon.options import FalkonOptions
-from falkon.sparse import SparseTensor
 from falkon.utils.helpers import check_same_dtype
 
 
@@ -14,9 +13,6 @@ class PrecomputedKernel(Kernel):
         self.k = k
 
     def compute(self, X1: Tensor, X2: Tensor, out: Tensor, diag: bool, **kwargs) -> Tensor:
-        raise NotImplementedError()
-
-    def compute_sparse(self, X1: SparseTensor, X2: SparseTensor, out: Tensor, diag: bool, **kwargs) -> Tensor:
         raise NotImplementedError()
 
     def _decide_mmv_impl(self, X1, X2, v, opt):

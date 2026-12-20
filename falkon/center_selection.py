@@ -4,12 +4,11 @@ from abc import ABC, abstractmethod
 import numpy as np
 import torch
 
-from falkon.sparse import SparseTensor
 from falkon.utils import check_random_generator
 from falkon.utils.tensor_helpers import create_same_stride
 
 __all__ = ("CenterSelector", "FixedSelector", "UniformSelector")
-_tensor_type = torch.Tensor | SparseTensor
+_tensor_type = torch.Tensor
 _opt_tns_tup = _tensor_type | tuple[_tensor_type, torch.Tensor]
 _opt_tns_idx_tup = tuple[_tensor_type, torch.Tensor] | tuple[_tensor_type, torch.Tensor, torch.Tensor]
 
@@ -225,17 +224,11 @@ class UniformSelector(CenterSelector):
             num_centers = N
         idx = self.random_gen.choice(N, size=num_centers, replace=False)
 
-        if isinstance(X, SparseTensor):
-            X_sp = X.to_scipy()
-            centers = X_sp[idx, :].copy()
-            Xc = SparseTensor.from_scipy(centers)
-            th_idx = torch.from_numpy(idx.astype(np.int64)).to(X.device)
-        else:
-            Xc = create_same_stride(
-                (num_centers, X.shape[1]), other=X, dtype=X.dtype, device=X.device, pin_memory=False
-            )
-            th_idx = torch.from_numpy(idx.astype(np.int64)).to(X.device)
-            torch.index_select(X, dim=0, index=th_idx, out=Xc)
+        Xc = create_same_stride(
+            (num_centers, X.shape[1]), other=X, dtype=X.dtype, device=X.device, pin_memory=False
+        )
+        th_idx = torch.from_numpy(idx.astype(np.int64)).to(X.device)
+        torch.index_select(X, dim=0, index=th_idx, out=Xc)
 
         if Y is not None:
             Yc = create_same_stride(

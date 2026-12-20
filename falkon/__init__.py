@@ -3,7 +3,6 @@ import os
 from .options import FalkonOptions  # isort:skip
 from . import (  # isort:skip
     center_selection,
-    sparse,
     kernels,
     preconditioner,
     optim,
@@ -26,7 +25,6 @@ __all__ = (
     "optim",
     "preconditioner",
     "center_selection",
-    "sparse",
     "gsc_losses",
     "hopt",
     "__version__",

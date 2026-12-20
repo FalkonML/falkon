@@ -10,7 +10,6 @@ from falkon import FalkonOptions
 from falkon.kernels import Kernel
 from falkon.kernels.precomputed_kernel import PrecomputedKernel
 from falkon.preconditioner import FalkonPreconditioner
-from falkon.sparse import SparseTensor
 from falkon.utils.devices import get_device_info
 from falkon.utils.helpers import check_same_device
 
@@ -148,7 +147,7 @@ class InCoreFalkon(Falkon):
 
     def init_pc(
         self,
-        ny_points: Tensor | SparseTensor,
+        ny_points: Tensor,
         use_cuda_pc: bool,
         X: Tensor,
         Y: Tensor,

@@ -137,7 +137,6 @@ def _dev_from_id(device_id: int) -> torch.device:
 def create_output_mat(
     out: torch.Tensor | None,
     data_devs: Sequence[torch.device],
-    is_sparse: bool,
     shape: tuple[int, int],
     dtype: torch.dtype,
     comp_dev_type: str,
@@ -152,8 +151,6 @@ def create_output_mat(
         if ddev.type == "cuda":
             out_dev = ddev
             break
-    if is_sparse:
-        output_stride = "F"
     if output_stride is None:
         out = create_same_stride(
             shape, other_mat, dtype, device=out_dev, pin_memory=out_dev.type != "cuda" and comp_dev_type == "cuda"
