@@ -9,7 +9,7 @@ description = "Fast, GPU enabled, approximate kernel ridge regression solver."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Giacomo Meanti", email = "giacomo.meanti@iit.it" }]
+authors = [{ name = "Giacomo Meanti", email = "giacomo.meanti@gmail.com" }]
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.4",
