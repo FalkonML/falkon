@@ -5,6 +5,7 @@ name: Upload Python Package
 on:
   release:
     types: [created]
+  workflow_dispatch:
 
 jobs:
   publish:
@@ -19,10 +20,12 @@ jobs:
           python-version: "3.11"
 
       - name: Check that the release tag matches the package version
+        env:
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
         run: |
           VERSION=$(cat falkon/VERSION)
-          if [ "${{ github.event.release.tag_name }}" != "v$VERSION" ]; then
-            echo "::error::Release tag '${{ github.event.release.tag_name }}' does not match falkon/VERSION ('v$VERSION')"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag '$TAG' does not match falkon/VERSION ('v$VERSION')"
             exit 1
           fi
 
