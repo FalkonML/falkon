@@ -34,41 +34,27 @@ If you find a bug, please open a new issue on GitHub!
  - Please install [PyTorch](https://pytorch.org/get-started/locally/) first.
  - `cmake` and a C++ compiler are also needed for [KeOps](https://www.kernel-operations.io/keops/python/installation.html) acceleration (optional but strongly recommended).
 
-To install from source, you can run
+You can install Falkon using pip:
 
 ```bash
-pip install --no-build-isolation git+https://github.com/FalkonML/falkon.git
+pip install falkon
 ```
 
-We alternatively provide pre-built pip wheels for the following combinations of PyTorch and CUDA:
+If you wish to use Falkon with support for Nvidia GPUs, you can use the `cu12` or `cu13` extras (e.g. `pip install falkon[cu12]`). Choose the one corresponding to the installed PyTorch and CUDA toolkit.
 
-| Linux        | `cu118` | `cu121` | `cu124` | `cu126` | `cu128` |
-|--------------|---------|---------|---------|---------|---------|
-| torch 2.4.0  | ✅      | ✅      | ✅      |         |         |
-| torch 2.5.0  | ✅      | ✅      | ✅      |         |         |
-| torch 2.6.0  | ✅      |         | ✅      | ✅      |         |
-| torch 2.7.0  | ✅      |         |         | ✅      | ✅      |
+To install from the main branch, you can run
 
-For other combinations, and previous versions of Falkon, please check [here](https://falkon.dibris.unige.it/index.html)
-for a list of supported wheels.
-
-To install a wheel for a specific PyTorch + CUDA combination, you can run
 ```bash
-# e.g., torch 2.7.0 + CUDA 11.8
-pip install falkon -f https://falkon.dibris.unige.it/torch-2.7.0_cu118.html
+pip install git+https://github.com/FalkonML/falkon.git
 ```
 
-Similarly for CPU-only packages
-```bash
-# e.g., torch 2.7.0 + cpu
-pip install falkon -f https://falkon.dibris.unige.it/torch-2.7.0_cpu.html
-```
+> [!NOTE]
+> Falkon prior to version 0.10.0 required an extra compilation step. To install an old version from source pass the --no-build-isolation flag to pip. To install from pip, check [here](https://falkon.dibris.unige.it/index.html) for a list of supported wheels (e.g. to install a wheel for torch 2.7 with cuda 11.8, you could run: `pip install falkon -f https://falkon.dibris.unige.it/torch-2.7.0_cu118.html`).
 
 **More detailed installation instructions are available in [the documentation](https://falkonml.github.io/falkon/install.html).**
 
 ## Gradient-based Hyperparameter Optimization
 
-**New!** We added a new module for automatic hyperparameter optimization.
 The [`falkon.hopt`](https://falkonml.github.io/falkon/api_reference/hopt.html) module contains the implementation
 of several objective functions which can be minimized with respect to Falkon's hyperparameters (notably the penalty,
 the kernel parameters and the centers themselves).
