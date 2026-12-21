@@ -12,11 +12,12 @@ class Timer:
         self.start_time = time.time()
 
     def __exit__(self, type, value, traceback):
+        assert self.start_time is not None
         self.times.append(time.time() - self.start_time)
 
 
 class TicToc:
-    __t_start = {}
+    __t_start: dict[str, list[float]] = {}
 
     def __init__(self, title="", debug=True):
         self.title = title

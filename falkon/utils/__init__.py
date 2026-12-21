@@ -22,7 +22,7 @@ def check_random_generator(seed):
     """
     if seed is None or seed is np.random:
         return np.random.default_rng()
-    if isinstance(seed, numbers.Integral):
+    if isinstance(seed, int):
         return np.random.default_rng(seed)
     if isinstance(seed, np.random.Generator):
         return seed

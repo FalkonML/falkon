@@ -220,7 +220,8 @@ def cast_tensor(tensor: torch.Tensor, dtype: torch.dtype, warn: bool = True) -> 
 
     if tensor.dtype == dtype:
         return tensor
-
+    
+    np_dtype: type[np.floating]
     if dtype == torch.float32:
         np_dtype = np.float32
     elif dtype == torch.float64:

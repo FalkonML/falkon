@@ -1,3 +1,4 @@
+from typing import Callable
 import warnings
 from dataclasses import dataclass
 
@@ -21,7 +22,7 @@ class ArgsFmmv:
     out: torch.Tensor
     gpu_ram: float
     backend: str
-    function: callable
+    function: Callable
 
 
 def _decide_backend(opt: BaseOptions, num_dim: int) -> str:

@@ -11,7 +11,7 @@ from . import TicToc
 
 __all__ = ("get_device_info", "DeviceInfo", "num_gpus")
 
-__COMP_DATA = {}
+__COMP_DATA: dict[int, "DeviceInfo"] = {}
 
 
 @dataclass
@@ -131,7 +131,7 @@ def _measure_performance(g, mem):
         tt = tm.toc_val()
         f *= 2
 
-    print(f"{dev.dtype}:{dev.index} - speed: {(float(f) ** 3) / tt}")
+    print(f"{dev.type}:{dev.index} - speed: {(float(f) ** 3) / tt}")
 
     del a
     if g >= 0:

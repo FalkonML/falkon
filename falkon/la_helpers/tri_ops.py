@@ -1,5 +1,7 @@
 """In-place operations on triangular matrices"""
 
+from typing import overload
+
 import torch
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -8,6 +10,14 @@ import torch
 
 PANEL_SIZE = 256
 
+
+@overload
+def _f_order(A: torch.Tensor, upper: bool, side: int) -> tuple[torch.Tensor, bool, int]:
+    ...
+
+@overload
+def _f_order(A: torch.Tensor, upper: bool, side: None = None) -> tuple[torch.Tensor, bool, None]:
+    ...
 
 def _f_order(A: torch.Tensor, upper: bool, side: int | None = None) -> tuple[torch.Tensor, bool, int | None]:
     """An F-ordered view of ``A``, with ``upper`` and ``side`` adjusted to it."""
@@ -195,7 +205,7 @@ def triton_copy_triang(A: torch.Tensor, upper: bool) -> torch.Tensor:
     n = A.shape[0]
     grid = (triton.cdiv(n, TRITON_BLOCK_SIZE), triton.cdiv(n, TRITON_BLOCK_SIZE))
     with torch.cuda.device(A.device):
-        copy_kernel[grid](A, n, A.stride(0), A.stride(1), UPPER=upper, BLOCK=TRITON_BLOCK_SIZE)  # type: ignore
+        copy_kernel[grid](A, n, A.stride(0), A.stride(1), UPPER=upper, BLOCK=TRITON_BLOCK_SIZE)
     return A
 
 
@@ -207,7 +217,7 @@ def triton_mul_triang(A: torch.Tensor, upper: bool, preserve_diag: bool, multipl
     mult = torch.full((1,), multiplier, dtype=A.dtype, device=A.device)
     grid = (triton.cdiv(n, TRITON_BLOCK_SIZE), triton.cdiv(n, TRITON_BLOCK_SIZE))
     with torch.cuda.device(A.device):
-        scale_kernel[grid](  # type: ignore
+        scale_kernel[grid](
             A,
             A,
             mult,
@@ -229,7 +239,7 @@ def triton_vec_mul_triang(A: torch.Tensor, vec: torch.Tensor, upper: bool, side:
     vec = vec.reshape(-1).contiguous()
     grid = (triton.cdiv(n, TRITON_BLOCK_SIZE), triton.cdiv(n, TRITON_BLOCK_SIZE))
     with torch.cuda.device(A.device):
-        scale_kernel[grid](  # type: ignore
+        scale_kernel[grid](
             A,
             vec,
             vec,

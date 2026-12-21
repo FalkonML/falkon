@@ -155,6 +155,7 @@ class LogisticPreconditioner(Preconditioner):
                     # Copy upper(fC) to lower(fC): lower(fC) = T.T
                     copy_triang(C, upper=True)  # does not copy the diagonal
             # Setting diagonal necessary for trmm
+            assert self.dT is not None
             C.diagonal().copy_(self.dT)
 
         # Compute W
@@ -222,6 +223,7 @@ class LogisticPreconditioner(Preconditioner):
         --------
         :func:`falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dA is not None
         inplace_set_diag_th(self.fC, self.dA)
         return trsm(v, self.fC, alpha=1.0, lower=1, transpose=1)
 
@@ -245,6 +247,7 @@ class LogisticPreconditioner(Preconditioner):
         --------
         :func:`falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dA is not None
         inplace_set_diag_th(self.fC, self.dA)
         return trsm(v, self.fC, alpha=1.0, lower=1, transpose=0)
 
@@ -268,6 +271,7 @@ class LogisticPreconditioner(Preconditioner):
         --------
         :func:`falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dT is not None
         inplace_set_diag_th(self.fC, self.dT)
         return trsm(v, self.fC, alpha=1.0, lower=0, transpose=0)
 
@@ -291,6 +295,7 @@ class LogisticPreconditioner(Preconditioner):
         --------
         :func:`falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dT is not None
         inplace_set_diag_th(self.fC, self.dT)
         return trsm(v, self.fC, alpha=1.0, lower=0, transpose=1)
 
