@@ -508,7 +508,7 @@ class Kernel(torch.nn.Module, ABC):
         Parameters
         ----------
         is_differentiable : bool
-        dtype: torch.dtype or np.dtype
+        dtype: torch.dtype or numpy.dtype
 
         Returns
         -------

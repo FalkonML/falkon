@@ -163,7 +163,7 @@ class InCoreFalkon(Falkon):
     def init_kernel_matrix(self, X: Tensor, ny_pts: Tensor) -> Kernel:
         """
         Decide whether to store the full kernel. If dimensions are such that it is convenient
-        to precompute it, it is saved in a :class:`PrecomputedKernel` which is used for
+        to precompute it, it is saved in a :class:`~falkon.kernels.PrecomputedKernel` which is used for
         subsequent computations. Otherwise return the original kernel..
         """
         gpu_info = get_device_info(self.options)[X.device.index]

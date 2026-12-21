@@ -12,7 +12,8 @@ Falkon
 
 .. autoclass:: Falkon
     :members:
-    :inherited-members:
+    :inherited-members: BaseEstimator
+    :exclude-members: set_fit_request, get_metadata_routing
 
 .. _log_falkon_model:
 
@@ -21,7 +22,8 @@ LogisticFalkon
 
 .. autoclass:: LogisticFalkon
     :members:
-    :inherited-members:
+    :inherited-members: BaseEstimator
+    :exclude-members: set_fit_request, get_metadata_routing
 
 .. _ic_falkon_model:
 
@@ -30,4 +32,5 @@ InCoreFalkon
 
 .. autoclass:: InCoreFalkon
     :members:
-    :inherited-members:
+    :inherited-members: BaseEstimator
+    :exclude-members: set_fit_request, get_metadata_routing

@@ -27,6 +27,12 @@ KeopsKernelMixin
 .. autoclass:: falkon.kernels.keops_helpers.KeopsKernelMixin
     :members: keops_mmv, keops_mmv_impl
 
+PrecomputedKernel
+-----------------
+
+.. autoclass:: falkon.kernels.PrecomputedKernel
+    :members: mmv_impl, dmmv_impl, mm_impl
+
 
 Radial kernels
 --------------
