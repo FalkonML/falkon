@@ -125,7 +125,12 @@ class LauumGPUState:
 
 @torch.no_grad()
 def _lauum_schedule(
-    A: torch.Tensor, block_sizes: Sequence[int], rt: CudaRuntime, write_opposite: bool, in_core: bool, double_buffer: bool = True
+    A: torch.Tensor,
+    block_sizes: Sequence[int],
+    rt: CudaRuntime,
+    write_opposite: bool,
+    in_core: bool,
+    double_buffer: bool = True,
 ) -> None:
     """
     Algorithm
@@ -160,7 +165,9 @@ def _lauum_schedule(
         LauumGPUState(rt, d, A, max_bs, in_core, scratch=write_opposite and not in_core, double_buffer=double_buffer)
         for d in range(num_gpus)
     ]
-    col_reads: dict[int, list[torch.cuda.Event]] = collections.defaultdict(list)  # j -> events after which reads of column j of A are done
+    col_reads: dict[int, list[torch.cuda.Event]] = collections.defaultdict(
+        list
+    )  # j -> events after which reads of column j of A are done
 
     def a_tile(i, j):
         return A[starts[i] : starts[i + 1], starts[j] : starts[j + 1]]

@@ -76,10 +76,12 @@ _OP_N = 0
 _POINTER_MODE_HOST = 0
 # Host scalars for cuBLAS calls in host pointer mode (read before the call returns)
 _MINUS_ONE: dict[torch.dtype, np.ndarray] = {
-    torch.float32: np.array(-1.0, dtype=np.float32), torch.float64: np.array(-1.0, dtype=np.float64)
+    torch.float32: np.array(-1.0, dtype=np.float32),
+    torch.float64: np.array(-1.0, dtype=np.float64),
 }
 _ONE: dict[torch.dtype, np.ndarray] = {
-    torch.float32: np.array(1.0, dtype=np.float32), torch.float64: np.array(1.0, dtype=np.float64)
+    torch.float32: np.array(1.0, dtype=np.float32),
+    torch.float64: np.array(1.0, dtype=np.float64),
 }
 
 

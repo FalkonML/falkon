@@ -1,5 +1,5 @@
-from typing import Callable
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import keopscore

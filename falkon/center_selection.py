@@ -56,9 +56,7 @@ class CenterSelector(ABC):
     def select_indices(self, X, Y: None) -> tuple[_tensor_type, torch.Tensor]: ...
 
     @overload
-    def select_indices(
-        self, X, Y: torch.Tensor
-    ) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
+    def select_indices(self, X, Y: torch.Tensor) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
 
     @abstractmethod
     def select_indices(self, X, Y) -> _opt_tns_idx_tup:
@@ -154,9 +152,7 @@ class FixedSelector(CenterSelector):
     def select_indices(self, X: _tensor_type, Y: None) -> tuple[_tensor_type, torch.Tensor]: ...
 
     @overload
-    def select_indices(
-        self, X: _tensor_type, Y: torch.Tensor
-    ) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
+    def select_indices(self, X: _tensor_type, Y: torch.Tensor) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
 
     def select_indices(self, X: _tensor_type, Y: torch.Tensor | None) -> _opt_tns_idx_tup:
         """Returns the fixed centers, and their indices with which this instance was created
@@ -215,9 +211,7 @@ class UniformSelector(CenterSelector):
     def select_indices(self, X: _tensor_type, Y: None) -> tuple[_tensor_type, torch.Tensor]: ...
 
     @overload
-    def select_indices(
-        self, X: _tensor_type, Y: torch.Tensor
-    ) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
+    def select_indices(self, X: _tensor_type, Y: torch.Tensor) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
 
     def select_indices(self, X: _tensor_type, Y: torch.Tensor | None) -> _opt_tns_idx_tup:
         """Select M observations from 2D tensor `X`, preserving device and memory order.

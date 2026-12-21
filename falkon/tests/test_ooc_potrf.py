@@ -10,7 +10,6 @@ import torch
 
 from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.ooc_ops import ooc_potrf as ooc_potrf_mod
-from falkon.ooc_ops.ooc_utils import STREAM_ROLES
 from falkon.ooc_ops.ooc_potrf import (
     MeasuredHardware,
     _block_owners,
@@ -20,6 +19,7 @@ from falkon.ooc_ops.ooc_potrf import (
     ooc_potrf,
     timed_block_sizes,
 )
+from falkon.ooc_ops.ooc_utils import STREAM_ROLES
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import memory_checker
 from falkon.tests.gen_random import gen_random_pd

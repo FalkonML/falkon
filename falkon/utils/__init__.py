@@ -1,5 +1,3 @@
-import numbers
-
 import numpy as np
 
 from .switches import decide_cuda
