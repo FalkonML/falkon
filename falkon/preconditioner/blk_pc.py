@@ -3,7 +3,6 @@ import torch
 from falkon.options import FalkonOptions
 from falkon.preconditioner.flk_pc import FalkonPreconditioner
 from falkon.preconditioner.pc_utils import check_init
-from falkon.sparse.sparse_tensor import SparseTensor
 from falkon.utils import decide_cuda
 
 from .preconditioner import Preconditioner
@@ -29,7 +28,7 @@ class BloksPreconditioner(Preconditioner):
             self.opt = opt
             self.blocks = []
 
-    def check_inputs(self, X: torch.Tensor | SparseTensor):
+    def check_inputs(self, X: torch.Tensor):
         if X.is_cuda and not self._use_cuda:
             raise RuntimeError("use_cuda is set to False, but data is CUDA tensor. Check your options.")
 
