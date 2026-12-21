@@ -35,7 +35,7 @@ def _ccontig_strides(sizes) -> tuple[int, ...]:
 
 
 def _new_strided_tensor(
-    size: tuple[int], stride: tuple[int], dtype: torch.dtype, device: str | torch.device, pin_memory: bool
+    size: tuple[int, ...], stride: tuple[int, ...], dtype: torch.dtype, device: str | torch.device, pin_memory: bool
 ) -> torch.Tensor:
     if not torch.cuda.is_available():
         pin_memory = False

@@ -270,6 +270,8 @@ class GaussianKernel(DiffKernel, KeopsKernelMixin):
     kernel_name = "gaussian"
     core_fn = rbf_core
 
+    sigma: torch.Tensor
+
     def __init__(self, sigma: float | torch.Tensor, opt: FalkonOptions | None = None):
         sigma = validate_sigma(sigma)
         super().__init__(self.kernel_name, opt, core_fn=GaussianKernel.core_fn, sigma=sigma)
@@ -325,6 +327,8 @@ class LaplacianKernel(DiffKernel, KeopsKernelMixin):
     """
 
     kernel_name = "laplacian"
+
+    sigma: torch.Tensor
 
     def __init__(self, sigma: float | torch.Tensor, opt: FalkonOptions | None = None):
         sigma = validate_sigma(sigma)
@@ -389,6 +393,9 @@ class MaternKernel(DiffKernel, KeopsKernelMixin):
     """
 
     _valid_nu_values = frozenset({0.5, 1.5, 2.5, float("inf")})
+
+    sigma: torch.Tensor
+    nu: float
 
     def __init__(self, sigma: float | torch.Tensor, nu: float | torch.Tensor, opt: FalkonOptions | None = None):
         sigma = validate_sigma(sigma)

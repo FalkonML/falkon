@@ -1,5 +1,6 @@
 import warnings
 from abc import ABC, abstractmethod
+from typing import overload
 
 import numpy as np
 import torch
@@ -25,6 +26,12 @@ class CenterSelector(ABC):
     def __init__(self, random_gen):
         self.random_gen = check_random_generator(random_gen)
 
+    @overload
+    def select(self, X, Y: None) -> _tensor_type: ...
+
+    @overload
+    def select(self, X, Y: torch.Tensor) -> tuple[_tensor_type, torch.Tensor]: ...
+
     @abstractmethod
     def select(self, X, Y) -> _opt_tns_tup:
         """Abstract method for selecting `M` centers from the data.
@@ -44,6 +51,14 @@ class CenterSelector(ABC):
             If Y is not None, a set of label centers will be returned as well.
         """
         pass
+
+    @overload
+    def select_indices(self, X, Y: None) -> tuple[_tensor_type, torch.Tensor]: ...
+
+    @overload
+    def select_indices(
+        self, X, Y: torch.Tensor
+    ) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
 
     @abstractmethod
     def select_indices(self, X, Y) -> _opt_tns_idx_tup:
@@ -96,6 +111,12 @@ class FixedSelector(CenterSelector):
         self.idx_centers = idx_centers
         self.y_centers = y_centers
 
+    @overload
+    def select(self, X: _tensor_type, Y: None) -> _tensor_type: ...
+
+    @overload
+    def select(self, X: _tensor_type, Y: torch.Tensor) -> tuple[_tensor_type, torch.Tensor]: ...
+
     def select(self, X: _tensor_type, Y: torch.Tensor | None) -> _opt_tns_tup:
         """Returns the fixed centers with which this instance was created
 
@@ -128,6 +149,14 @@ class FixedSelector(CenterSelector):
                 raise RuntimeError("FixedSelector has no y-centers available, but `Y` is not None.")
             return self.centers, self.y_centers
         return self.centers
+
+    @overload
+    def select_indices(self, X: _tensor_type, Y: None) -> tuple[_tensor_type, torch.Tensor]: ...
+
+    @overload
+    def select_indices(
+        self, X: _tensor_type, Y: torch.Tensor
+    ) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
 
     def select_indices(self, X: _tensor_type, Y: torch.Tensor | None) -> _opt_tns_idx_tup:
         """Returns the fixed centers, and their indices with which this instance was created
@@ -181,6 +210,14 @@ class UniformSelector(CenterSelector):
     def __init__(self, random_gen, num_centers: int):
         self.num_centers = num_centers
         super().__init__(random_gen)
+
+    @overload
+    def select_indices(self, X: _tensor_type, Y: None) -> tuple[_tensor_type, torch.Tensor]: ...
+
+    @overload
+    def select_indices(
+        self, X: _tensor_type, Y: torch.Tensor
+    ) -> tuple[_tensor_type, torch.Tensor, torch.Tensor]: ...
 
     def select_indices(self, X: _tensor_type, Y: torch.Tensor | None) -> _opt_tns_idx_tup:
         """Select M observations from 2D tensor `X`, preserving device and memory order.
@@ -236,6 +273,12 @@ class UniformSelector(CenterSelector):
             torch.index_select(Y, dim=0, index=th_idx, out=Yc)
             return Xc, Yc, th_idx
         return Xc, th_idx
+
+    @overload
+    def select(self, X: _tensor_type, Y: None) -> _tensor_type: ...
+
+    @overload
+    def select(self, X: _tensor_type, Y: torch.Tensor) -> tuple[_tensor_type, torch.Tensor]: ...
 
     def select(self, X: _tensor_type, Y: torch.Tensor | None) -> _opt_tns_tup:
         """Select M observations from 2D tensor `X`, preserving device and memory order.

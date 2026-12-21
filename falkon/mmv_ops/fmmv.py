@@ -32,7 +32,7 @@ class ArgsFmmv:
     out: torch.Tensor
     kernel: "falkon.kernels.Kernel"
     max_mem: float
-    w: torch.Tensor = None
+    w: torch.Tensor | None = None
     differentiable: bool = False
     kwargs_m1: dict[str, torch.Tensor] = field(default_factory=dict)
     kwargs_m2: dict[str, torch.Tensor] = field(default_factory=dict)

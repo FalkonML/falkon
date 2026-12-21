@@ -227,7 +227,7 @@ class FalkonConjugateGradient(Optimizer):
     def __init__(
         self,
         kernel: falkon.kernels.Kernel,
-        preconditioner: falkon.preconditioner.Preconditioner,
+        preconditioner: falkon.preconditioner.FalkonPreconditioner,
         opt: FalkonOptions,
         weight_fn=None,
     ):
@@ -290,7 +290,8 @@ class FalkonConjugateGradient(Optimizer):
                 stack.enter_context(torch.cuda.stream(stream))
             y_over_n = Y / n  # Cannot be in-place since Y needs to be preserved
 
-            if self.is_weighted:
+            y_weights = None
+            if self.weight_fn is not None:
                 y_weights = self.weight_fn(Y, X, torch.arange(Y.shape[0]))
                 y_over_n.mul_(y_weights)  # This can be in-place since we own y_over_n
 
@@ -298,11 +299,12 @@ class FalkonConjugateGradient(Optimizer):
             B = self.kernel.mmv(M, X, y_over_n, opt=self.params)
             B = self.preconditioner.apply_t(B)
 
-            if self.is_weighted:
+            if self.weight_fn is not None:
+                assert y_weights is not None
                 mmv = functools.partial(self.weighted_falkon_mmv, penalty=_lambda, X=X, M=M, y_weights=y_weights, n=n)
             else:
                 mmv = functools.partial(self.falkon_mmv, penalty=_lambda, X=X, M=M, n=n)
-            # Run the conjugate gradient solver
+
             beta = self.optimizer.solve(initial_solution, B, mmv, max_iter, callback)
 
         return beta
@@ -316,7 +318,7 @@ class FalkonConjugateGradient(Optimizer):
             B = prec.apply_t(B)
 
             # Define the Matrix-vector product iteration
-            capture_mmv = functools.partial(self.falkon_mmv, penalty=_lambda, X=Xtr, M=M, Knm=None)
+            capture_mmv = functools.partial(self.falkon_mmv, penalty=_lambda, X=Xtr, M=M, n=n)
 
         # Run the conjugate gradient solver
         return self.optimizer.solve(initial_solution, B, capture_mmv, max_iter, callback)

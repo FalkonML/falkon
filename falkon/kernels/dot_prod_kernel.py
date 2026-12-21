@@ -22,8 +22,8 @@ def validate_diff_float(num: float | torch.Tensor, param_name: str) -> torch.Ten
             raise TypeError(f"Parameter {param_name} must be a scalar or a tensor.") from None
 
 
-def _dot_kernel_extra_mem(is_differentiable: bool):
-    base = {
+def _dot_kernel_extra_mem(is_differentiable: bool) -> dict[str, float]:
+    base: dict[str, float] = {
         "0": 0,
     }
     extra_nm = 0
@@ -108,6 +108,9 @@ class LinearKernel(DiffKernel, KeopsKernelMixin):
     >>> torch.testing.assert_close(kernel_matrix, X @ X.T * 2)
     """
 
+    beta: torch.Tensor
+    gamma: torch.Tensor
+
     def __init__(
         self,
         beta: float | torch.Tensor = 0.0,
@@ -168,6 +171,10 @@ class PolynomialKernel(DiffKernel, KeopsKernelMixin):
     opt : Optional[FalkonOptions]
         Options which will be used in downstream kernel operations.
     """
+
+    beta: torch.Tensor
+    gamma: torch.Tensor
+    degree: torch.Tensor
 
     def __init__(
         self,
@@ -234,6 +241,9 @@ class SigmoidKernel(DiffKernel, KeopsKernelMixin):
 
 
     """
+
+    beta: torch.Tensor
+    gamma: torch.Tensor
 
     def __init__(
         self,
