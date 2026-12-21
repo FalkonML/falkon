@@ -17,6 +17,7 @@ class PrecomputedKernel(Kernel):
     opt : FalkonOptions
         Additional options which may be used for computing kernel-vector products.
     """
+
     def __init__(self, k: Tensor, opt: FalkonOptions | None = None):
         super().__init__("precomputed", opt)
         self.k = k

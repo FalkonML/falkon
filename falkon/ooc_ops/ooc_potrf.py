@@ -7,7 +7,8 @@ import math
 import threading
 import time
 import warnings
-from typing import Any, Literal, Sequence
+from collections.abc import Sequence
+from typing import Any, Literal
 
 import numpy as np
 import torch
@@ -20,7 +21,7 @@ from falkon.utils.devices import DeviceInfo, get_device_info
 from falkon.utils.helpers import sizeof_dtype, solve_quad
 from falkon.utils.tensor_helpers import copy_same_stride, create_fortran, is_f_contig
 
-from .ooc_utils import calc_block_sizes, CudaRuntime
+from .ooc_utils import CudaRuntime, calc_block_sizes
 
 try:
     from cuda.bindings import runtime as cudart
@@ -76,7 +77,6 @@ _POINTER_MODE_HOST = 0
 # Host scalars for cuBLAS calls in host pointer mode (read before the call returns)
 _MINUS_ONE = {torch.float32: np.array(-1.0, dtype=np.float32), torch.float64: np.array(-1.0, dtype=np.float64)}
 _ONE = {torch.float32: np.array(1.0, dtype=np.float32), torch.float64: np.array(1.0, dtype=np.float64)}
-
 
 
 # Tile kernels. They run inside ``_CudaRuntime.launch``, so on the right device and stream. Tiles are column-major.

@@ -1,10 +1,9 @@
 import math
-from typing import Callable, Sequence
+from collections.abc import Callable, Sequence
 
 import torch
 
 from falkon.utils.device_copy import copy_to_device, copy_to_host
-
 
 # Every stream the schedule uses has a role.
 # one host-to-device and one device-to-host stream and one compute stream in both
