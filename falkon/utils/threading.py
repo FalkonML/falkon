@@ -13,7 +13,7 @@ class PropagatingThread(Thread):
     def run(self):
         self.exc = None
         try:
-            self.ret = self._target(*self._args, **self._kwargs) # type: ignore
+            self.ret = self._target(*self._args, **self._kwargs)  # type: ignore
         except BaseException as e:
             self.exc = e
 

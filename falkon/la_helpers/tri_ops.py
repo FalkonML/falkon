@@ -12,12 +12,12 @@ PANEL_SIZE = 256
 
 
 @overload
-def _f_order(A: torch.Tensor, upper: bool, side: int) -> tuple[torch.Tensor, bool, int]:
-    ...
+def _f_order(A: torch.Tensor, upper: bool, side: int) -> tuple[torch.Tensor, bool, int]: ...
+
 
 @overload
-def _f_order(A: torch.Tensor, upper: bool, side: None = None) -> tuple[torch.Tensor, bool, None]:
-    ...
+def _f_order(A: torch.Tensor, upper: bool, side: None = None) -> tuple[torch.Tensor, bool, None]: ...
+
 
 def _f_order(A: torch.Tensor, upper: bool, side: int | None = None) -> tuple[torch.Tensor, bool, int | None]:
     """An F-ordered view of ``A``, with ``upper`` and ``side`` adjusted to it."""
