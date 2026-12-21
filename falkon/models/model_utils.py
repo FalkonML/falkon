@@ -44,7 +44,7 @@ class FalkonBase(base.BaseEstimator, ABC):
         self.num_gpus = 0
         self.alpha_ = None
         self.ny_points_ = None
-        self.fit_times_ = None
+        self.fit_times_: list[float] | None = None
         self.val_errors_ = None
 
         self.center_selection = self._init_center_selection(center_selection)

@@ -48,7 +48,7 @@ class ConjugateGradient(Optimizer):
     def __init__(self, opt: ConjugateGradientOptions | None = None):
         super().__init__()
         self.params = opt or ConjugateGradientOptions()
-        self.num_iter = None
+        self.num_iter: int | None = None
 
     def solve(
         self,

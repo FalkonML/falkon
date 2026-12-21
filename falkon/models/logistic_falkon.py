@@ -176,6 +176,7 @@ class LogisticFalkon(FalkonBase):
         self._reset_state()
         # Add a dummy `fit_time` to make compatible with normal falkon
         # where the first `fit_time` is just preparation time.
+        assert self.fit_times_ is not None
         self.fit_times_.append(0.0)
 
         t_s = time.time()
@@ -194,6 +195,7 @@ class LogisticFalkon(FalkonBase):
             if self.error_fn is not None and self.error_every is not None:
 
                 def validation_cback(it, beta, train_time):
+                    assert self.fit_times_ is not None
                     self.fit_times_.append(self.fit_times_[0] + train_time)
                     if it % self.error_every != 0:
                         print(f"Iteration {it:3d} - Elapsed {self.fit_times_[-1]:.2f}s", flush=True)

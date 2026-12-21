@@ -75,8 +75,12 @@ _FILL_MODE_LOWER = 0
 _OP_N = 0
 _POINTER_MODE_HOST = 0
 # Host scalars for cuBLAS calls in host pointer mode (read before the call returns)
-_MINUS_ONE = {torch.float32: np.array(-1.0, dtype=np.float32), torch.float64: np.array(-1.0, dtype=np.float64)}
-_ONE = {torch.float32: np.array(1.0, dtype=np.float32), torch.float64: np.array(1.0, dtype=np.float64)}
+_MINUS_ONE: dict[torch.dtype, np.ndarray] = {
+    torch.float32: np.array(-1.0, dtype=np.float32), torch.float64: np.array(-1.0, dtype=np.float64)
+}
+_ONE: dict[torch.dtype, np.ndarray] = {
+    torch.float32: np.array(1.0, dtype=np.float32), torch.float64: np.array(1.0, dtype=np.float64)
+}
 
 
 # Tile kernels. They run inside ``_CudaRuntime.launch``, so on the right device and stream. Tiles are column-major.

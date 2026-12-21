@@ -1,6 +1,7 @@
 from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from typing import cast
 
 import numpy as np
 import torch
@@ -156,7 +157,7 @@ def mmv_run_starter(proc_idx, queue, device_id):
 def mmv_run_thread(
     m1: torch.Tensor,
     m2: torch.Tensor,
-    v: torch.Tensor | None,
+    v: torch.Tensor,
     out: torch.Tensor,
     kernel: "falkon.kernels.Kernel",
     blk_n: int,
@@ -205,11 +206,11 @@ def mmv_run_thread(
         for i in range(0, N, blk_n):
             leni = min(blk_n, N - i)
             c_kwargs_m1 = {k: v[i:leni] for k, v in kwargs_m1.items()}
-            if m1_ic:
+            if dev_m1 is None:
                 c_dev_m1 = m1[i : i + leni, :]
             else:
                 c_dev_m1 = copy(m1[i : i + leni, :], dev_m1[:leni, :], non_blocking=True)
-            if out_ic:
+            if dev_out is None:
                 c_dev_out = out[i : i + leni]
             else:
                 c_dev_out = dev_out[:leni]
@@ -218,12 +219,12 @@ def mmv_run_thread(
             for j in range(0, M, blk_m):
                 lenj = min(blk_m, M - j)
                 c_kwargs_m2 = {k: v[j:lenj] for k, v in kwargs_m2.items()}
-                if m2_ic:
+                if dev_m2 is None:
                     c_dev_m2 = m2[j : j + lenj, :]
                 else:
                     c_dev_m2 = copy(m2[j : j + lenj, :], dev_m2[:lenj, :], non_blocking=True)
                 # c_dev_m2 = m2[j: j + lenj].to(dev, copy=False, non_blocking=True)
-                if v_ic:
+                if dev_v is None:
                     c_dev_v = v[j : j + lenj, :]
                 else:
                     with ExitStack() as stack2:
@@ -586,14 +587,14 @@ class KernelMmvFnFull(torch.autograd.Function):
         if len(gpu_info) == 1:
             return outputs[0]
         # Need to rejoin the gradient with respect to X1
-        fin_outputs = []
+        fin_outputs: list[torch.Tensor | None] = []
         for i in range(len(outputs[0])):
             if outputs[0][i] is None:
                 fin_outputs.append(None)
             elif i == 0:
                 fin_outputs.append(torch.cat([o[i] for o in outputs], dim=0))
             else:
-                fin_outputs.append(sum(o[i] for o in outputs))
+                fin_outputs.append(cast(torch.Tensor, sum(o[i] for o in outputs)))
         return fin_outputs
 
     @staticmethod
@@ -628,7 +629,7 @@ class KernelMmvFnFull(torch.autograd.Function):
     def forward(
         ctx,
         kernel: "falkon.kernels.Kernel",
-        opt: BaseOptions | None,
+        opt: BaseOptions,
         kwargs_m1: dict[str, torch.Tensor] | None,
         kwargs_m2: dict[str, torch.Tensor] | None,
         out: torch.Tensor | None,
@@ -702,6 +703,8 @@ def fmmv(
     kwargs_m1: dict[str, torch.Tensor] | None = None,
     kwargs_m2: dict[str, torch.Tensor] | None = None,
 ):
+    if opt is None:
+        opt = BaseOptions()
     if isinstance(kernel, falkon.kernels.DiffKernel):
         return KernelMmvFnFull.apply(kernel, opt, kwargs_m1, kwargs_m2, out, X1, X2, v, *kernel.diff_params.values())
     else:
@@ -760,6 +763,8 @@ def fdmmv(
         Output of the double kernel-vector product. Will use the same storage as the `out`
         parameter if it was specified
     """
+    if opt is None:
+        opt = BaseOptions()
     if differentiable:
         raise NotImplementedError(
             "Manual D-MMV is not implemented for differentiable inputs. Try using the KeOps version instead."
@@ -808,7 +813,7 @@ def fdmmv(
             _call_direct(dmmv_run_starter, (args, data_dev.index))
         elif comp_dev_type == "cuda":
             gpu_info = _get_gpu_info(opt, slack=opt.memory_slack)
-            args = []  # Arguments passed to each subprocess
+            proc_args = []  # Arguments passed to each subprocess
             wrlk = []  # Outputs for each subprocess
             block_sizes = calc_gpu_block_sizes(gpu_info, N)
             for i, g in enumerate(gpu_info):
@@ -825,7 +830,7 @@ def fdmmv(
                 c_kwargs_m1 = {}
                 if kwargs_m1 is not None:
                     c_kwargs_m1 = {k: v[block_sizes[i] : block_sizes[i] + bwidth] for k, v in kwargs_m1.items()}
-                args.append(
+                proc_args.append(
                     (
                         ArgsFmmv(
                             X1=X1_block,
@@ -841,10 +846,10 @@ def fdmmv(
                         g.Id,
                     )
                 )
-            _start_wait_processes(dmmv_run_starter, args)
+            _start_wait_processes(dmmv_run_starter, proc_args)
             if len(wrlk) > 1:  # Sum up all subprocess outputs and copy to `out` on host.
                 # noinspection PyTypeChecker
-                fastest_device: int = np.argmax([d.speed for d in gpu_info])
+                fastest_device: int = int(np.argmax([d.speed for d in gpu_info]))
                 copy(
                     torch.cuda.comm.reduce_add(wrlk, destination=gpu_info[fastest_device].Id),
                     out,

@@ -177,6 +177,7 @@ class FalkonPreconditioner(Preconditioner):
         --------
         :func:`~falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dA is not None
         inplace_set_diag_th(self.fC, self.dA)
         return trsm(v, self.fC, alpha=1.0, lower=1, transpose=1)
 
@@ -200,6 +201,7 @@ class FalkonPreconditioner(Preconditioner):
         --------
         :func:`falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dA is not None
         inplace_set_diag_th(self.fC, self.dA)
         return trsm(v, self.fC, alpha=1.0, lower=1, transpose=0)
 
@@ -223,6 +225,7 @@ class FalkonPreconditioner(Preconditioner):
         --------
         :func:`falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dT is not None
         inplace_set_diag_th(self.fC, self.dT)
         return trsm(v, self.fC, alpha=1.0, lower=0, transpose=0)
 
@@ -246,6 +249,7 @@ class FalkonPreconditioner(Preconditioner):
         --------
         :func:`falkon.preconditioner.pc_utils.trsm` : the function used to solve the system of equations
         """
+        assert self.fC is not None and self.dT is not None
         inplace_set_diag_th(self.fC, self.dT)
         return trsm(v, self.fC, alpha=1.0, lower=0, transpose=1)
 
