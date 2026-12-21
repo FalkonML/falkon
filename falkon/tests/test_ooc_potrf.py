@@ -10,8 +10,8 @@ import torch
 
 from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.ooc_ops import ooc_potrf as ooc_potrf_mod
+from falkon.ooc_ops.ooc_utils import STREAM_ROLES
 from falkon.ooc_ops.ooc_potrf import (
-    _ROLES,
     MeasuredHardware,
     _block_owners,
     _potrf_schedule,
@@ -300,7 +300,7 @@ class SimRuntime:
 
     def __init__(self, num_devices: int, seed: int, max_burst: int = 6):
         self.num_devices = num_devices
-        self._roles = [{r: _SimStream() for r in _ROLES} for _ in range(num_devices)]
+        self._roles = [{r: _SimStream() for r in STREAM_ROLES} for _ in range(num_devices)]
         self.rng = random.Random(seed)
         self.max_burst = max_burst
 

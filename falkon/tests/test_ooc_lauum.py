@@ -268,11 +268,11 @@ class TimingRuntime:
     """
 
     def __init__(self, num_devices, copy_cost, kernel_cost):
-        from falkon.ooc_ops.ooc_potrf import _ROLES
+        from falkon.ooc_ops.ooc_utils import STREAM_ROLES
 
         self.num_devices = num_devices
         self.copy_cost, self.kernel_cost = copy_cost, kernel_cost
-        self._roles = [{r: [0.0] for r in _ROLES} for _ in range(num_devices)]  # one-element list: the clock
+        self._roles = [{r: [0.0] for r in STREAM_ROLES} for _ in range(num_devices)]  # one-element list: the clock
 
     def streams(self, d):
         return self._roles[d]
