@@ -8,6 +8,15 @@ from falkon.utils.helpers import check_same_dtype
 
 
 class PrecomputedKernel(Kernel):
+    """A kernel matrix that lives in memory and has been precomputed.
+
+    Parameters
+    ----------
+    k : torch.Tensor
+        The precomputed kernel matrix
+    opt : FalkonOptions
+        Additional options which may be used for computing kernel-vector products.
+    """
     def __init__(self, k: Tensor, opt: FalkonOptions | None = None):
         super().__init__("precomputed", opt)
         self.k = k

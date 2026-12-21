@@ -65,6 +65,7 @@ extensions = [
     'sphinx.ext.doctest',
     'sphinx_rtd_theme',  # Read-the-docs theme
     'sphinx.ext.mathjax',  # For displaying math in html output
+    'sphinx.ext.intersphinx',  # Links to external docs (torch, numpy, ...)
     'nbsphinx',  # For displaying jupyter notebooks
 ]
 
@@ -115,7 +116,6 @@ html_theme = "sphinx_rtd_theme"
 # documentation.
 html_theme_options = {
     'collapse_navigation': False,
-    'display_version': True,
 }
 
 # Add any paths that contain custom themes here, relative to this directory.
@@ -136,11 +136,11 @@ html_static_path = ['_static']
 # Example configuration for intersphinx: refer to the Python standard library.
 intersphinx_mapping = {
      'python': ('https://docs.python.org/{.major}'.format(sys.version_info), None),
-     'numpy': ('https://docs.scipy.org/doc/numpy/', None),
-     'scipy': ('https://docs.scipy.org/doc/scipy/reference', None),
-     'matplotlib': ('https://matplotlib.org/', None),
-     'sklearn': ('http://scikit-learn.org/stable', None),
-     'torch': ('https://pytorch.org/docs/stable/', None),
+     'numpy': ('https://numpy.org/doc/stable/', None),
+     'scipy': ('https://docs.scipy.org/doc/scipy/', None),
+     'matplotlib': ('https://matplotlib.org/stable/', None),
+     'sklearn': ('https://scikit-learn.org/stable/', None),
+     'torch': ('https://docs.pytorch.org/docs/stable/', None),
 }
 
 # sphinx_gallery_conf = {

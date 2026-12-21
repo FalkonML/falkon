@@ -168,7 +168,7 @@ class Falkon(FalkonBase):
     def init_kernel_matrix(self, X: Tensor, ny_pts: Tensor) -> falkon.kernels.Kernel:
         """
         Decide whether to store the full kernel. If dimensions are such that it is convenient
-        to precompute it, it is saved in a :class:`PrecomputedKernel` which is used for
+        to precompute it, it is saved in a :class:`~falkon.kernels.PrecomputedKernel` which is used for
         subsequent computations. Otherwise return the original kernel..
         """
         k_opt = dataclasses.replace(self.options, use_cpu=True)
