@@ -119,7 +119,7 @@ class InCoreFalkon(Falkon):
         seed: int | None = None,
         error_fn: Callable[[torch.Tensor, torch.Tensor], float | tuple[float, str]] | None = None,
         error_every: int | None = 1,
-        weight_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
+        weight_fn: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
         options: FalkonOptions | None = None,
     ):
         super().__init__(kernel, penalty, M, center_selection, maxiter, seed, error_fn, error_every, weight_fn, options)

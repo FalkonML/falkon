@@ -1,6 +1,7 @@
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from typing import overload
 
 import numpy as np
 import torch
@@ -123,8 +124,8 @@ class FalkonBase(base.BaseEstimator, ABC):
         return val_cback
 
     def _check_fit_inputs(
-        self, X: _tensor_type, Y: torch.Tensor, Xts: _tensor_type, Yts: torch.Tensor
-    ) -> tuple[_tensor_type, torch.Tensor, _tensor_type, torch.Tensor]:
+        self, X: _tensor_type, Y: torch.Tensor, Xts: _tensor_type | None, Yts: torch.Tensor | None
+    ) -> tuple[_tensor_type, torch.Tensor, _tensor_type | None, torch.Tensor | None]:
         if X.shape[0] != Y.shape[0]:
             raise ValueError(f"X and Y must have the same number of samples (found {X.shape[0]} and {Y.shape[0]})")
         if Y.dim() == 1:
@@ -193,7 +194,7 @@ class FalkonBase(base.BaseEstimator, ABC):
         pass
 
     @abstractmethod
-    def _predict(self, X, ny_points_, alpha_):
+    def _predict(self, X, ny_points_, alpha_) -> torch.Tensor:
         pass
 
     @abstractmethod
@@ -220,6 +221,14 @@ class FalkonBase(base.BaseEstimator, ABC):
 
     def __repr__(self, **kwargs):
         return super().__repr__(N_CHAR_MAX=5000)
+
+
+@overload
+def to_c_contig(tensor: torch.Tensor, name: str = "", warn: bool = False) -> torch.Tensor: ...
+
+
+@overload
+def to_c_contig(tensor: None, name: str = "", warn: bool = False) -> None: ...
 
 
 def to_c_contig(tensor: torch.Tensor | None, name: str = "", warn: bool = False) -> torch.Tensor | None:
