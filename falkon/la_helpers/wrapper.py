@@ -1,4 +1,4 @@
-"""Wrap the the various linear-algebra helpers which use c extension"""
+"""Wrap low level linear algebra functions"""
 
 import torch
 

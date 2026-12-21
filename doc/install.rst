@@ -51,7 +51,7 @@ if you have CUDA 12 installed and
   
 if you have CUDA 13 installed.
 
-..note:: Falkon pre v0.10.0 required a C++ compiled extension. 
+.. note:: Falkon pre v0.10.0 required a C++ compiled extension. 
   Installing old versions required having a properly configured CUDA toolkit installed,
   compatible with the available PyTorch version.
 
