@@ -77,7 +77,7 @@ markers = [
 branch = true
 source = ["falkon"]
 omit = [
-    "falkon/tests/*", "falkon/hopt/*", "falkon/benchmarks/*", "falkon/csrc/*",
+    "falkon/tests/*", "falkon/hopt/*",
 ]
 
 [tool.black]
