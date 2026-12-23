@@ -101,7 +101,7 @@ keops_acc_dtype
     For more information refer to the
     `KeOps documentation`_
 keops_sum_scheme
-    `default "auto"` - Accumulation scheme for KeOps.
+    `default "kahan_scheme"` - Accumulation scheme for KeOps.
     For more information refer to the `KeOps documentation`_
 keops_active
     `default "auto"` - Whether to use or not to use KeOps. Three settings are allowed, specified by strings:
@@ -199,7 +199,7 @@ class KeopsOptions:
     """A set of options which relate to usage of KeOps"""
 
     keops_acc_dtype: str = "auto"
-    keops_sum_scheme: str = "auto"
+    keops_sum_scheme: str = "kahan_scheme"
     keops_active: str = "auto"
     keops_memory_slack: float = 0.7
 
