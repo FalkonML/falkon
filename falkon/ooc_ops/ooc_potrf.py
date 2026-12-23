@@ -15,12 +15,12 @@ import torch
 from torch.profiler import record_function
 
 from falkon import la_helpers
+from falkon.ooc_ops.ooc_utils import CudaRuntime, calc_block_sizes
 from falkon.options import FalkonOptions
 from falkon.utils.device_copy import copy
 from falkon.utils.devices import DeviceInfo, get_device_info
 from falkon.utils.helpers import sizeof_dtype, solve_quad
 from falkon.utils.tensor_helpers import copy_same_stride, create_fortran, is_f_contig
-from falkon.ooc_ops.ooc_utils import CudaRuntime, calc_block_sizes
 
 try:
     from cuda.bindings import runtime as cudart

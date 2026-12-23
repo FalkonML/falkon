@@ -47,7 +47,7 @@ class Bloks(FalkonBase):
         This parameter must be greater than 0.
     M : int
         The number of Nystrom centers to pick. `M` must be positive,
-        and lower than the total number of training points. 
+        and lower than the total number of training points.
     block_size : int
         Size of each block Jacobi block. Must evenly divide ``M``.
     center_selection : str or :class:`falkon.center_selection.CenterSelector`
@@ -87,8 +87,9 @@ class Bloks(FalkonBase):
     ----------
      - Giordano Vitale, Giacomo Meanti, Marco Rando, Blanca Ayuso de Dios, Lorenzo Rosasco,
        "BLOKS: Scaling Kernel Solvers with Sketched Block Preconditioning", https://arxiv.org/abs/2610.13382
-    
+
     """
+
     def __init__(
         self,
         kernel: falkon.kernels.Kernel,

@@ -6,14 +6,12 @@ import torch
 from torch import Tensor
 
 import falkon
-from falkon import FalkonOptions
+from falkon import Falkon, FalkonOptions
 from falkon.kernels import Kernel
 from falkon.kernels.precomputed_kernel import PrecomputedKernel
 from falkon.preconditioner import FalkonPreconditioner
 from falkon.utils.devices import get_device_info
 from falkon.utils.helpers import check_same_device
-from falkon import Falkon
-
 
 __all__ = ("InCoreFalkon",)
 

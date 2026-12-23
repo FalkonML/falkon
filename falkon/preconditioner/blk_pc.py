@@ -3,8 +3,8 @@ import torch
 from falkon.options import FalkonOptions
 from falkon.preconditioner.flk_pc import FalkonPreconditioner
 from falkon.preconditioner.pc_utils import check_init
-from falkon.utils import decide_cuda
 from falkon.preconditioner.preconditioner import Preconditioner
+from falkon.utils import decide_cuda
 
 
 class BloksPreconditioner(Preconditioner):
@@ -40,9 +40,8 @@ class BloksPreconditioner(Preconditioner):
             availability of a GPU).
 
     """
-    def __init__(
-        self, penalty: float, kernel, block_size: int, recompute_blocks: bool, opt: FalkonOptions
-    ):
+
+    def __init__(self, penalty: float, kernel, block_size: int, recompute_blocks: bool, opt: FalkonOptions):
         super().__init__()
         self.params = opt
         self._use_cuda = decide_cuda(self.params) and not self.params.cpu_preconditioner

@@ -7,8 +7,8 @@ from collections.abc import Sequence
 
 import torch
 
-from falkon.utils.tensor_helpers import extract_same_stride, is_contig, is_f_contig
 from falkon.ooc_ops.ooc_utils import CudaRuntime
+from falkon.utils.tensor_helpers import extract_same_stride, is_contig, is_f_contig
 
 __all__ = ("par_lauum_lower",)
 

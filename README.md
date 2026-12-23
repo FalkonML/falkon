@@ -1,5 +1,8 @@
 [![](https://codecov.io/gh/FalkonML/falkon/branch/master/graphs/badge.svg?branch=master)](https://codecov.io/gh/FalkonML/falkon/)
 
+> [!TIP]
+> **New in v0.11.0:** Implemented the [BLOKS](https://arxiv.org/abs/2610.13382) algorithm for learning larger models efficiently.
+
 # Falkon
 
 Python implementation of the Falkon algorithm for large-scale, approximate kernel ridge regression.
@@ -66,6 +69,16 @@ and the [automatic hyperparameter tuning notebook](https://falkonml.github.io/fa
 ## References
 
 If you find this library useful for your work, please cite the following publications:
+```
+@misc{bloks2026,
+    title = {BLOKS: Scaling Kernel Solvers with Sketched Block Preconditioning},
+    author = {Vitale, Giordano and Meanti, Giacomo and Rando, Marco and Ayuso de Dios, Blanca and Rosasco, Lorenzo},
+    year = {2026},
+    archivePrefix = {arXiv},
+    eprint = {2610.13382},
+    primaryClass = {stat-ML},
+}
+```
 ```
 @inproceedings{falkonlibrary2020,
     title = {Kernel methods through the roof: handling billions of points efficiently},

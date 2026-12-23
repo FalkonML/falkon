@@ -58,6 +58,8 @@ def naive_diff_matern_kernel(X1, X2, sigma, nu):
         K = (1.0 + K + K**2 / 3.0) * torch.exp(-K)
     elif nu == np.inf:
         K = torch.exp(-(pairwise_dists**2) / 2.0)
+    else:
+        raise ValueError(nu)
     return K
 
 

@@ -4,11 +4,17 @@ import torch
 
 from falkon.la_helpers import copy_triang, mul_triang, trsm, vec_mul_triang
 from falkon.options import FalkonOptions
+from falkon.preconditioner.pc_utils import (
+    check_init,
+    inplace_add_diag_th,
+    inplace_set_diag_th,
+    lauum_wrapper,
+    potrf_wrapper,
+)
+from falkon.preconditioner.preconditioner import Preconditioner
 from falkon.utils import TicToc, decide_cuda
 from falkon.utils.helpers import choose_fn
 from falkon.utils.tensor_helpers import create_same_stride, is_f_contig
-from falkon.preconditioner.pc_utils import check_init, inplace_add_diag_th, inplace_set_diag_th, lauum_wrapper, potrf_wrapper
-from falkon.preconditioner.preconditioner import Preconditioner
 
 
 class LogisticPreconditioner(Preconditioner):
