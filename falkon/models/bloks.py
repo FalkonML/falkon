@@ -31,6 +31,64 @@ def get_min_cuda_mmv_size(dt, opt: FalkonOptions) -> int:
 
 
 class Bloks(FalkonBase):
+    """BLOKS Kernel Ridge Regression Solver
+
+    Solves approximate KRR with Nystroem projections using a block Jacobi preconditioner.
+    Compared to :class:`falkon.models.Falkon` this solver can use a much higher ``M``. The
+    parameter controlling memory usage is ``block_size`` which should not exceed approximately
+    1M points.
+
+    Parameters
+    ----------
+    kernel
+        Object representing the kernel function used for KRR.
+    penalty : float
+        Amount of regularization to apply to the problem.
+        This parameter must be greater than 0.
+    M : int
+        The number of Nystrom centers to pick. `M` must be positive,
+        and lower than the total number of training points. 
+    block_size : int
+        Size of each block Jacobi block. Must evenly divide ``M``.
+    center_selection : str or :class:`falkon.center_selection.CenterSelector`
+        The center selection algorithm. Passing "uniform" will choose ``M`` centers
+        with the same probability.
+    maxiter : int
+        The number of iterations to run the optimization for. Usually
+        fewer than 20 iterations are necessary, however this is problem
+        dependent.
+    seed : int or None
+        Random seed. Can be used to make results stable across runs.
+        Randomness is present in the center selection algorithm, and in
+        certain optimizers.
+    error_fn : Callable or None
+        A function with two arguments: targets and predictions, both :class:`torch.Tensor`
+        objects which returns the error incurred for predicting 'predictions' instead of
+        'targets'. This is used to display the evolution of the error during the iterations.
+    error_every : int or None
+        Evaluate the error (on training or validation data) every
+        `error_every` iterations. If set to 1 then the error will be
+        calculated at each iteration. If set to None, it will never be
+        calculated.
+    weight_fn : Callable or None
+        A function for giving different weights to different samples. This is used
+        for weighted least-squares, it should accept three arguments: `Y`, `X`, `indices` which
+        represent the samples for which weights need to be computed, and return a vector of
+        weights corresponding to the input targets.
+
+        As an example, in the setting of binary classification Y can be -1 or +1. To give more
+        importance to errors on the negative class, pass a `weight_fn` which returns 2 whenever
+        the target is -1.
+    options : FalkonOptions
+        Additional options used by the components of the Falkon solver. Individual options
+        are documented in :mod:`falkon.options`.
+
+    References
+    ----------
+     - Giordano Vitale, Giacomo Meanti, Marco Rando, Blanca Ayuso de Dios, Lorenzo Rosasco,
+       "BLOKS: Scaling Kernel Solvers with Sketched Block Preconditioning", https://arxiv.org/abs/2610.13382
+    
+    """
     def __init__(
         self,
         kernel: falkon.kernels.Kernel,
@@ -50,8 +108,7 @@ class Bloks(FalkonBase):
         self.maxiter = maxiter
         if M % block_size != 0:
             raise ValueError(
-                f"Preconditioner block size must divide "
-                f"the number of centers. Found {M} centers "
+                f"Preconditioner block size must divide the number of centers. Found {M} centers "
                 f"and block size {block_size}."
             )
         self.block_size = block_size
