@@ -113,7 +113,6 @@ class PreconditionedConjugateGradient(Optimizer):
                     # Stopping criterion:
                     # 1. |residual| < eps * |rhs|
                     # 2. |residual_{k}|/|residual_{k-m}| > stag_thresh
-                    print(f"Residual squared norm (preconditioned): {rs_norms[-1].tolist()}. Tolerance: {tol.tolist()}")
                     stop_iterates = torch.less(rs_norms[-1], tol)
                     if (self.num_iter + 1) > stag_iters_min:
                         stagnation_rho = rs_norms[-1] / rs_norms[-(stag_iters_min + 1)]
@@ -137,6 +136,7 @@ class PreconditionedConjugateGradient(Optimizer):
                         rs_norms[-2] = rs_norms[-2][~stop_iterates]
                         if (self.num_iter + 1) > stag_iters_min:
                             rs_norms[-(stag_iters_min + 1)] = rs_norms[-(stag_iters_min + 1)][~stop_iterates]
+                        tol = tol[~stop_iterates]
 
                     # P = R + P @ diag(mul)
                     beta_multiplier = (rs_norms[-1] / (rs_norms[-2] + m_eps)).reshape(1, -1)
@@ -265,7 +265,6 @@ class ConjugateGradient(Optimizer):
                     rs_norms.append(R.square().sum(dim=0))
 
                     # Stopping detection
-                    print(f"Residual squared norm: {rs_norms[-1].tolist()}. Tolerance: {tol.tolist()}")
                     stop_iterates = torch.less(rs_norms[-1], tol)
                     if (self.num_iter + 1) > stag_iters_min:
                         stagnation_rho = rs_norms[-1] / rs_norms[-(stag_iters_min + 1)]
@@ -286,6 +285,7 @@ class ConjugateGradient(Optimizer):
                         rs_norms[-2] = rs_norms[-2][~stop_iterates]
                         if (self.num_iter + 1) > stag_iters_min:
                             rs_norms[-(stag_iters_min + 1)] = rs_norms[-(stag_iters_min + 1)][~stop_iterates]
+                        tol = tol[~stop_iterates]
 
                     # P = R + P @ diag(mul)
                     beta_multiplier = (rs_norms[-1] / (rs_norms[-2] + m_eps)).reshape(1, -1)
