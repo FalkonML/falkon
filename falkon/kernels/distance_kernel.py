@@ -158,9 +158,9 @@ def matern_core(
         return _distancek_diag(mat1, out)
     # Move hparams
     sigma = sigma.to(device=mat1.device, dtype=mat1.dtype)
-    if nu == 0.5:
-        return laplacian_core(mat1, mat2, out, diag, sigma)
-    elif nu == float("inf"):
+    # if nu == 0.5:
+    #     return laplacian_core(mat1, mat2, out, diag, sigma)
+    if nu == float("inf"):
         return rbf_core(mat1, mat2, out, diag, sigma)
     orig_out = out
     mat1_div_sig = mat1 / sigma
@@ -169,7 +169,9 @@ def matern_core(
     norm_sq_mat2 = square_norm(mat2_div_sig, -1, True)  # b*m*1
 
     out = _sq_dist(mat1_div_sig, mat2_div_sig, norm_sq_mat1, norm_sq_mat2, out)
-    if nu == 1.5:
+    if nu == 0.5:
+        out.sqrt_().neg_().exp_()
+    elif nu == 1.5:
         # (1 + sqrt(3)*D) * exp(-sqrt(3)*D))
         out.sqrt_()
         # TODO: We could be more explicit in the parameters about whether the gradient
@@ -319,7 +321,7 @@ class LaplacianKernel(DiffKernel, KeopsKernelMixin):
 
     .. math::
 
-        k(x, x') = \exp{-\frac{\lVert x - x' \rVert}{\sigma}}
+        k(x, x') = \exp{-\frac{\lVert x - x' \rVert_1}{\sigma}}
 
     """
 
@@ -366,9 +368,8 @@ class MaternKernel(DiffKernel, KeopsKernelMixin):
     r"""Class for computing the Matern kernel, and related kernel-vector products.
 
     The Matern kernels define a generic class of kernel functions which includes the
-    Laplacian and Gaussian kernels. The class is parametrized by 'nu'. When ``nu = 0.5``
-    this kernel is equivalent to the Laplacian kernel, when ``nu = float('inf')``, the
-    Matern kernel is equivalent to the Gaussian kernel.
+    Laplacian and Gaussian kernels. The class is parametrized by 'nu'. 
+    When ``nu = float('inf')``, the Matern kernel is equivalent to the Gaussian kernel.
 
     This class implements the Matern kernel only for the values of nu which have a closed
     form solution, which are 0.5, 1.5, 2.5, and infinity.
