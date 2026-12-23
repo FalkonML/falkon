@@ -4,8 +4,7 @@ from falkon.options import FalkonOptions
 from falkon.preconditioner.flk_pc import FalkonPreconditioner
 from falkon.preconditioner.pc_utils import check_init
 from falkon.utils import decide_cuda
-
-from .preconditioner import Preconditioner
+from falkon.preconditioner.preconditioner import Preconditioner
 
 
 class BloksPreconditioner(Preconditioner):

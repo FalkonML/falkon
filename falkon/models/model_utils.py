@@ -15,8 +15,6 @@ from falkon.utils import check_random_generator, decide_cuda, devices
 from falkon.utils.helpers import check_same_dtype, sizeof_dtype
 from falkon.utils.tensor_helpers import is_f_contig
 
-_tensor_type = torch.Tensor
-
 
 class FalkonBase(base.BaseEstimator, ABC):
     def __init__(
@@ -78,11 +76,11 @@ class FalkonBase(base.BaseEstimator, ABC):
 
     def _get_callback_fn(
         self,
-        X: _tensor_type | None,
+        X: torch.Tensor | None,
         Y: torch.Tensor | None,
-        Xts: _tensor_type | None,
+        Xts: torch.Tensor | None,
         Yts: torch.Tensor | None,
-        ny_points: _tensor_type,
+        ny_points: torch.Tensor,
         precond: falkon.preconditioner.Preconditioner,
     ):
         """Returns the callback function for CG iterations.
@@ -134,8 +132,8 @@ class FalkonBase(base.BaseEstimator, ABC):
         return val_cback
 
     def _check_fit_inputs(
-        self, X: _tensor_type, Y: torch.Tensor, Xts: _tensor_type | None, Yts: torch.Tensor | None
-    ) -> tuple[_tensor_type, torch.Tensor, _tensor_type | None, torch.Tensor | None]:
+        self, X: torch.Tensor, Y: torch.Tensor, Xts: torch.Tensor | None, Yts: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         if X.shape[0] != Y.shape[0]:
             raise ValueError(f"X and Y must have the same number of samples (found {X.shape[0]} and {Y.shape[0]})")
         if Y.dim() == 1:
@@ -154,7 +152,7 @@ class FalkonBase(base.BaseEstimator, ABC):
 
         return X, Y, Xts, Yts
 
-    def _check_predict_inputs(self, X: _tensor_type) -> _tensor_type:
+    def _check_predict_inputs(self, X: torch.Tensor) -> torch.Tensor:
         if self.alpha_ is None or self.ny_points_ is None:
             raise RuntimeError("Falkon has not been trained. `predict` must be called after `fit`.")
         if should_use_keops(X, self.ny_points_, self.options):

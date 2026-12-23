@@ -5,9 +5,8 @@ from falkon.utils import devices
 from falkon.utils.helpers import sizeof_dtype, solve_quad
 from falkon.utils.stream_utils import sync_current_stream
 from falkon.utils.tensor_helpers import copy_same_stride, is_contig, is_f_contig
-
-from .ooc_utils import calc_block_sizes3
-from .parallel_lauum import par_lauum_lower
+from falkon.ooc_ops.ooc_utils import calc_block_sizes3
+from falkon.ooc_ops.parallel_lauum import par_lauum_lower
 
 __all__ = ("gpu_lauum",)
 
