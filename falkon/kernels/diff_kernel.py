@@ -130,6 +130,8 @@ class DiffKernel(Kernel, abc.ABC):
         w: torch.Tensor | None,
         out: torch.Tensor | None = None,
         opt: Optional["falkon.FalkonOptions"] = None,
+        kwargs_m1: dict[str, torch.Tensor] | None = None,
+        kwargs_m2: dict[str, torch.Tensor] | None = None,
     ):
         X1, X2, v, w, out = self._check_dmmv_dimensions(X1, X2, v, w, out)
         params = self.params

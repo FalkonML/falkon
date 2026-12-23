@@ -286,7 +286,7 @@ class KeopsKernelMixin(Kernel, abc.ABC):
         opt: FalkonOptions,
         kwargs_m1: dict[str, torch.Tensor] | None,
         kwargs_m2: dict[str, torch.Tensor] | None,
-    ):
+    ) -> torch.Tensor:
         """Implementation of the KeOps formula to compute a kernel-vector product.
 
         Parameters
