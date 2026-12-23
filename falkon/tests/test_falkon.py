@@ -13,6 +13,7 @@ from falkon import Falkon, kernels
 from falkon.center_selection import FixedSelector
 from falkon.models.incore_falkon import InCoreFalkon
 from falkon.options import FalkonOptions
+from falkon.tests.conftest import CUDA_MARK
 from falkon.utils import decide_cuda
 
 
@@ -122,7 +123,7 @@ class TestFalkon:
         assert tr_err < ts_err
         assert ts_err < 2.5
 
-    @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+    @CUDA_MARK
     def test_cuda_predict(self, reg_data):
         Xtr, Ytr, Xts, Yts = reg_data
         kernel = kernels.GaussianKernel(20.0)
@@ -147,7 +148,7 @@ class TestFalkon:
         assert tr_err < ts_err
         assert ts_err < 2.5
 
-    @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+    @CUDA_MARK
     def test_compare_cuda_cpu(self, reg_data):
         Xtr, Ytr, Xts, Yts = reg_data
         kernel = kernels.GaussianKernel(20.0)
@@ -192,8 +193,8 @@ class TestWeightedFalkon:
     @pytest.mark.parametrize(
         "cuda_usage",
         [
-            pytest.param("incore", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")]),
-            pytest.param("mixed", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")]),
+            pytest.param("incore", marks=[CUDA_MARK]),
+            pytest.param("mixed", marks=[CUDA_MARK]),
             "cpu_only",
         ],
     )
@@ -231,8 +232,8 @@ class TestWeightedFalkon:
     @pytest.mark.parametrize(
         "cuda_usage",
         [
-            pytest.param("incore", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")]),
-            pytest.param("mixed", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")]),
+            pytest.param("incore", marks=[CUDA_MARK]),
+            pytest.param("mixed", marks=[CUDA_MARK]),
             "cpu_only",
         ],
     )
@@ -306,7 +307,7 @@ class TestWeightedFalkon:
         assert ts_err < 2.5
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 class TestIncoreFalkon:
     def test_fails_cpu_tensors(self, cls_data):
         X, Y = cls_data
@@ -407,7 +408,7 @@ def _runner_str(fname_X, fname_Y, fname_out, num_centers, num_rep, max_iter, gpu
     os.system(f"CUDA_VISIBLE_DEVICES='{gpu_num}' python {py_fname}")
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 class TestStressInCore:
     def _test_multiple_falkons(self):
         num_processes = 6

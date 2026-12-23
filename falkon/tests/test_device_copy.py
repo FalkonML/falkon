@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from falkon import FalkonOptions
-from falkon.tests.conftest import fix_mat, memory_checker
+from falkon.tests.conftest import CUDA_MARK, fix_mat, memory_checker
 from falkon.tests.gen_random import gen_random
 from falkon.utils import decide_cuda
 from falkon.utils.device_copy import copy
@@ -32,7 +32,7 @@ def large_mat():
     return torch.from_numpy(gen_random(2 * n, d, "float64", False, seed=92))
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("order", ["F", "C"])
 def test_copy_host_to_dev(mat, order):
     in_mat: torch.Tensor = fix_mat(mat, np.float64, order, device="cpu", copy=True, numpy=False)
@@ -44,7 +44,7 @@ def test_copy_host_to_dev(mat, order):
     torch.testing.assert_close(in_mat, output.cpu(), rtol=1e-15, atol=1e-15)
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("order", ["F", "C"])
 def test_copy_vec_host_to_dev(row_vec, col_vec, order):
     for test_vec in [row_vec, col_vec]:
@@ -56,7 +56,7 @@ def test_copy_vec_host_to_dev(row_vec, col_vec, order):
         torch.testing.assert_close(in_vec, output.cpu(), rtol=1e-15, atol=1e-15)
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("order", ["F", "C"])
 def test_copy_dev_to_host(mat, order):
     in_mat: torch.Tensor = fix_mat(mat, np.float64, order, device="cuda", copy=True, numpy=False)
@@ -69,7 +69,7 @@ def test_copy_dev_to_host(mat, order):
     torch.testing.assert_close(in_mat.cpu(), output.cpu(), rtol=1e-15, atol=1e-15)
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("order", ["F", "C"])
 def test_copy_vec_dev_to_host(row_vec, col_vec, order):
     for test_vec in [row_vec, col_vec]:
@@ -80,7 +80,7 @@ def test_copy_vec_dev_to_host(row_vec, col_vec, order):
             copy(in_vec, output)
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("order", ["F", "C"])
 @pytest.mark.parametrize("in_dev", ["cpu", "cuda"])
 @pytest.mark.parametrize(
@@ -115,7 +115,7 @@ def test_diff_sizes(mat, order, in_dev, size, out_size):
     torch.testing.assert_close(in_mat.cpu(), output.cpu(), rtol=1e-15, atol=1e-15)
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("order", ["F", "C"])
 @pytest.mark.parametrize("in_dev", ["cpu", "cuda"])
 def test_wrong_stride(mat, order, in_dev):

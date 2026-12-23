@@ -92,7 +92,7 @@ def expected_lower(matrix):
     return scll.dlauum(matrix, lower=1, overwrite_c=False)[0]
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 class TestOOCLauum:
     rtol = {np.float64: 1e-12, np.float32: 1e-5}
     max_mem = 4 * 2**20

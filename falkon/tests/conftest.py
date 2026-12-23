@@ -11,6 +11,9 @@ from falkon.utils import decide_cuda
 from falkon.utils.devices import _cpu_used_mem
 from falkon.utils.tensor_helpers import move_tensor
 
+CUDA_MARK = pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+
+
 if decide_cuda():
 
     @pytest.fixture(scope="session", autouse=True)

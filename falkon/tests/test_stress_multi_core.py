@@ -12,7 +12,7 @@ from sklearn import datasets
 from falkon import FalkonOptions, InCoreFalkon, kernels
 from falkon.center_selection import FixedSelector
 from falkon.ooc_ops import gpu_lauum
-from falkon.utils import decide_cuda
+from falkon.tests.conftest import CUDA_MARK
 
 
 def _ooc_lauum_runner_str(fname_A, fname_out, num_rep, gpu_num):
@@ -48,7 +48,7 @@ with open('{fname_out}', 'wb') as fh:
 
 
 @pytest.mark.full
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 class TestStressOocLauum:
     def test_multiple_ooc_lauums(self):
         num_processes = 2
@@ -144,7 +144,7 @@ with open('{fname_out}', 'wb') as fh:
 
 
 @pytest.mark.full
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 class TestStressInCore:
     def test_multiple_falkons(self):
         num_processes = 6

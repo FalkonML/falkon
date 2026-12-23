@@ -21,9 +21,9 @@ from falkon.ooc_ops.ooc_potrf import (
 )
 from falkon.ooc_ops.ooc_utils import STREAM_ROLES
 from falkon.options import FalkonOptions
-from falkon.tests.conftest import memory_checker
+from falkon.tests.conftest import CUDA_MARK, memory_checker
 from falkon.tests.gen_random import gen_random_pd
-from falkon.utils import decide_cuda, device_copy
+from falkon.utils import device_copy
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.tensor_helpers import move_tensor
 
@@ -77,7 +77,7 @@ def run_potrf_test(problem, opt, input_device, upper, clean, overwrite, extra_me
     assert_factorized(C_gpu.cpu(), chol_ref, other_triang, is_upper=upper, other_zeroed=clean)
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("dtype", [np.float32, pytest.param(np.float64, marks=pytest.mark.full())])
 @pytest.mark.parametrize("upper", [True, False])
 @pytest.mark.parametrize("overwrite", [True, False])
@@ -144,7 +144,7 @@ class TestInCorePyTest:
             ic_potrf(A, upper=upper, device=torch.cuda.current_device())
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 @pytest.mark.parametrize("dtype", [np.float32, pytest.param(np.float64, marks=pytest.mark.full())])
 @pytest.mark.parametrize("overwrite", [True, False])
 class TestOutOfCorePyTest:
