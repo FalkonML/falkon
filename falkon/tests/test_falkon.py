@@ -14,7 +14,6 @@ from falkon.center_selection import FixedSelector
 from falkon.models.incore_falkon import InCoreFalkon
 from falkon.options import FalkonOptions
 from falkon.tests.conftest import CUDA_MARK
-from falkon.utils import decide_cuda
 
 
 @pytest.fixture

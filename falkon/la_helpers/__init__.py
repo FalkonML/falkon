@@ -1,12 +1,12 @@
 from .wrapper import (
     copy_triang,
+    manhattan_dist,
     mul_triang,
     potrf,
     square_norm,
     trsm,
     vec_mul_triang,
     zero_triang,
-    manhattan_dist,
 )
 
 __all__ = (

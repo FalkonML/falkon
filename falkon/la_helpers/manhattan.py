@@ -38,11 +38,11 @@ def _get_numba():
         n_jb = (r2 + CB - 1) // CB
         n_ib = (r1 + RB - 1) // RB
         for t in numba.prange(nb * n_ib * n_jb):
-            l = t // (n_ib * n_jb)
+            batch_idx = t // (n_ib * n_jb)
             ib = (t // n_jb) % n_ib
             jb0 = (t % n_jb) * CB
-            a2 = aT[l]
-            b2 = bT[l]
+            a2 = aT[batch_idx]
+            b2 = bT[batch_idx]
             # Pack this task's column band of x2 as [sub-tile, feature, column], contiguous.
             ns = min(n_sub, (r2 - jb0 + TJ - 1) // TJ)
             bpack = np.empty((ns, m, TJ), dtype=bT.dtype)
@@ -71,15 +71,14 @@ def _get_numba():
                                 crow[jj] += abs(av - brow[jj])
                     for ii in range(ni):
                         for jj in range(nj):
-                            out[l, i0 + ii, j0 + jj] = acc[ii, jj]
+                            out[batch_idx, i0 + ii, j0 + jj] = acc[ii, jj]
 
     _numba = (numba, manhattan_kernel)
     return _numba
 
 
 def cpu_manhattan_dist(x1: torch.Tensor, x2: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-    """CPU distances computed by a numba kernel on `torch.get_num_threads()` threads, in the dtype of ``out``.
-    """
+    """CPU distances computed by a numba kernel on `torch.get_num_threads()` threads, in the dtype of ``out``."""
     numba, kernel = _get_numba()
     numba.set_num_threads(max(1, min(torch.get_num_threads(), numba.config.NUMBA_NUM_THREADS)))
     m = x1.shape[-1]
