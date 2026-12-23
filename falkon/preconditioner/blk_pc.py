@@ -9,8 +9,40 @@ from .preconditioner import Preconditioner
 
 
 class BloksPreconditioner(Preconditioner):
+    """BLOKS Preconditioner for Nystrom KRR
+
+    Parameters
+    ----------
+    penalty : float
+        The regularization parameter for KRR. Must be greater than 0.
+    kernel : falkon.kernels.kernel.Kernel
+        The kernel object. This is used to compute the M*M kernel
+        between inducing points. The kernel matrix is then overwritten by
+        the preconditioner itself.
+    block_size : int
+        The size of each block in the Block Jacobi preconditioner
+    recompute_blocks : bool
+        Whether all the blocks should be initialized once and stored in memory or
+        they should be recomputed at each iteration (thus saving memory, but requiring
+        more time for the recomputation).
+    opt : FalkonOptions
+        Additional options to be used in computing the preconditioner.
+        Relevant options are:
+
+        - pc_epsilon : the jitter to add to the kernel matrix to make
+            it positive-definite and allow Cholesky decomposition.
+            This can be either a float, or a dictionary mapping from
+            torch datatypes (e.g. float32, float64) to an appropriate
+            float. Typically float32 requires more jitter than float64.
+        - cpu_preconditioner : a boolean value which overrides CPU/GPU
+            settings and forces the function to compute the whole
+            preconditioner on the CPU. If set to False, we fall back to
+            the usual CPU/GPU settings (i.e. 'use_cpu' option and the
+            availability of a GPU).
+
+    """
     def __init__(
-        self, penalty: float, kernel, data_size: int, block_size: int, recompute_blocks: bool, opt: FalkonOptions
+        self, penalty: float, kernel, block_size: int, recompute_blocks: bool, opt: FalkonOptions
     ):
         super().__init__()
         self.params = opt
@@ -19,15 +51,14 @@ class BloksPreconditioner(Preconditioner):
         self.X_nys: torch.Tensor | None = None
 
         self.block_size = block_size
-        self.data_size = data_size
         self.recompute_blocks = recompute_blocks
+        self.penalty = penalty
+        self.kernel = kernel
+        self.opt = opt
 
         if recompute_blocks:
             self.base_prec = FalkonPreconditioner(penalty=penalty, kernel=kernel, opt=opt)
         else:
-            self.penalty = penalty
-            self.kernel = kernel
-            self.opt = opt
             self.blocks = []
 
     def check_inputs(self, X: torch.Tensor):
@@ -41,7 +72,6 @@ class BloksPreconditioner(Preconditioner):
             for i in range(self.num_blocks):
                 i_start = i * self.block_size
                 i_end = (i + 1) * self.block_size
-                # TODO: Maybe we'd like an option to send smaller nystrom chunks to GPU.
                 block = FalkonPreconditioner(penalty=self.penalty, kernel=self.kernel, opt=self.opt)
                 block.init(self.X_nys[i_start:i_end])
                 self.blocks.append(block)
@@ -82,5 +112,6 @@ class BloksPreconditioner(Preconditioner):
     def __str__(self):
         return (
             f"BloksPreconditioner(block_size={self.block_size}, "
-            f"_lambda={self.base_prec._lambda}, kernel={self.base_prec.kernel})"
+            f"penalty={self.penalty}, recompute_blocks={self.recompute_blocks}, "
+            f"kernel={self.kernel})"
         )

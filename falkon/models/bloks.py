@@ -133,7 +133,6 @@ class Bloks(FalkonBase):
         pc = BloksPreconditioner(
             self.penalty,
             self.kernel,
-            data_size=n,
             block_size=self.block_size,
             recompute_blocks=self.recompute_blocks,
             opt=pc_opt,
