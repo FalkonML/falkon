@@ -1,5 +1,11 @@
-from .flk_preconditioner import FalkonPreconditioner
-from .logistic_preconditioner import LogisticPreconditioner
+from .blk_pc import BloksPreconditioner
+from .flk_pc import FalkonPreconditioner
+from .logflk_pc import LogisticPreconditioner
 from .preconditioner import Preconditioner
 
-__all__ = ("FalkonPreconditioner", "Preconditioner", "LogisticPreconditioner")
+__all__ = (
+    "FalkonPreconditioner",
+    "Preconditioner",
+    "LogisticPreconditioner",
+    "BloksPreconditioner",
+)

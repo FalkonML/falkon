@@ -2,12 +2,17 @@ import torch
 
 from falkon.la_helpers import copy_triang, mul_triang, trsm, vec_mul_triang
 from falkon.options import FalkonOptions
+from falkon.preconditioner.pc_utils import (
+    check_init,
+    inplace_add_diag_th,
+    inplace_set_diag_th,
+    lauum_wrapper,
+    potrf_wrapper,
+)
+from falkon.preconditioner.preconditioner import Preconditioner
 from falkon.utils import TicToc, decide_cuda
 from falkon.utils.helpers import check_same_device
 from falkon.utils.tensor_helpers import create_same_stride, is_f_contig
-
-from .pc_utils import check_init, inplace_add_diag_th, inplace_set_diag_th, lauum_wrapper, potrf_wrapper
-from .preconditioner import Preconditioner
 
 
 class FalkonPreconditioner(Preconditioner):
@@ -79,9 +84,16 @@ class FalkonPreconditioner(Preconditioner):
         dev = X.device
         M = X.size(0)
         with TicToc("Kernel", debug=self.params.debug):
-            C = create_same_stride((M, M), X, dtype=dtype, device=dev, pin_memory=self._use_cuda)
+            if self.fC is not None and self.fC.shape == (M, M) and self.fC.dtype == dtype and self.fC.device == dev:
+                C = self.fC
+            else:
+                C = create_same_stride((M, M), X, dtype=dtype, device=dev, pin_memory=self._use_cuda)
+            if is_f_contig(C):
+                # Kernel is more efficient on C-contiguous matrices.
+                C = C.T
             self.kernel(X, X, out=C, opt=self.params)
         if not is_f_contig(C):
+            # Remaining operations (e.g. cholesky) are more efficient on F-contiguous matrices
             C = C.T
         return C
 
@@ -99,7 +111,8 @@ class FalkonPreconditioner(Preconditioner):
             This vector should contain the weights corresponding to the Nystrom centers.
         """
         self.check_inputs(X, weight_vec)
-        C = self.init_kernel_mat(X)  # always F contiguous
+        C = self.init_kernel_mat(X)
+        kernel_dev = C.device
         M = C.shape[0]
         eps = self.params.pc_epsilon(C.dtype)
 
@@ -110,7 +123,7 @@ class FalkonPreconditioner(Preconditioner):
             # Save the diagonal which will be overwritten when computing A
             self.dT = C.diag()
 
-        with TicToc("Copy triangular", debug=self.params.debug):
+        with TicToc(f"Copy triangular ({kernel_dev})", debug=self.params.debug):
             # Copy lower(fC) to upper(fC):  upper(fC) = T.
             copy_triang(C, upper=False)
 

@@ -101,7 +101,7 @@ keops_acc_dtype
     For more information refer to the
     `KeOps documentation`_
 keops_sum_scheme
-    `default "auto"` - Accumulation scheme for KeOps.
+    `default "kahan_scheme"` - Accumulation scheme for KeOps.
     For more information refer to the `KeOps documentation`_
 keops_active
     `default "auto"` - Whether to use or not to use KeOps. Three settings are allowed, specified by strings:
@@ -199,7 +199,7 @@ class KeopsOptions:
     """A set of options which relate to usage of KeOps"""
 
     keops_acc_dtype: str = "auto"
-    keops_sum_scheme: str = "auto"
+    keops_sum_scheme: str = "kahan_scheme"
     keops_active: str = "auto"
     keops_memory_slack: float = 0.7
 
@@ -221,6 +221,8 @@ class ConjugateGradientOptions:
     cg_tolerance: float = 1e-7
     cg_full_gradient_every: int = 10
     cg_differential_convergence: bool = False
+    cg_stagnation_threshold: float = 0.95
+    cg_stagnation_iterations: int = 2
 
     def cg_epsilon(self, dtype):
         if dtype == torch.float32:
@@ -237,6 +239,8 @@ class ConjugateGradientOptions:
             cg_tolerance=self.cg_tolerance,
             cg_full_gradient_every=self.cg_full_gradient_every,
             cg_differential_convergence=self.cg_differential_convergence,
+            cg_stagnation_threshold=self.cg_stagnation_threshold,
+            cg_stagnation_iterations=self.cg_stagnation_iterations,
         )
 
 

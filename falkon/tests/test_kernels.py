@@ -8,7 +8,7 @@ import torch
 from falkon.kernels import GaussianKernel, LaplacianKernel, LinearKernel, MaternKernel, PolynomialKernel
 from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.options import FalkonOptions
-from falkon.tests.conftest import fix_mats, memory_checker
+from falkon.tests.conftest import CUDA_MARK, fix_mats, memory_checker
 from falkon.tests.gen_random import gen_random
 from falkon.tests.naive_kernels import (
     naive_diff_gaussian_kernel,
@@ -17,16 +17,14 @@ from falkon.tests.naive_kernels import (
     naive_diff_matern_kernel,
     naive_diff_polynomial_kernel,
 )
-from falkon.utils import decide_cuda
 from falkon.utils.helpers import sizeof_dtype
 from falkon.utils.switches import decide_keops
 
-cuda_mark = pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
 keops_mark = pytest.mark.skipif(not decide_keops(), reason="no KeOps found.")
 device_marks = [
     pytest.param("cpu", "cpu"),
-    pytest.param("cpu", "cuda", marks=[cuda_mark]),
-    pytest.param("cuda", "cuda", marks=[cuda_mark]),
+    pytest.param("cpu", "cuda", marks=[CUDA_MARK]),
+    pytest.param("cuda", "cuda", marks=[CUDA_MARK]),
 ]
 # Global data dimensions
 n = 20

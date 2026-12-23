@@ -10,9 +10,8 @@ from falkon.ooc_ops.ooc_lauum import gpu_lauum
 from falkon.ooc_ops.ooc_utils import calc_block_sizes3
 from falkon.ooc_ops.parallel_lauum import _lauum_schedule
 from falkon.options import FalkonOptions
-from falkon.tests.conftest import fix_mat, memory_checker
+from falkon.tests.conftest import CUDA_MARK, fix_mat, memory_checker
 from falkon.tests.test_ooc_potrf import NoWaitRuntime, SimRuntime
-from falkon.utils import decide_cuda
 from falkon.utils.helpers import sizeof_dtype
 
 
@@ -92,7 +91,7 @@ def expected_lower(matrix):
     return scll.dlauum(matrix, lower=1, overwrite_c=False)[0]
 
 
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 class TestOOCLauum:
     rtol = {np.float64: 1e-12, np.float32: 1e-5}
     max_mem = 4 * 2**20

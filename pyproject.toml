@@ -15,6 +15,7 @@ dependencies = [
     "torch>=2.5",
     "scipy",
     "numpy",
+    "numba",
     "scikit-learn",
     "psutil",
     "keopscore>=2.2",

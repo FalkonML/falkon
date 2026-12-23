@@ -26,8 +26,8 @@ def naive_diff_gaussian_kernel(X1, X2, sigma):
 
 
 def naive_diff_laplacian_kernel(X1, X2, sigma):
-    # http://crsouza.com/2010/03/17/kernel-functions-for-machine-learning-applications/#laplacian
-    pairwise_dists = torch.cdist(X1 / sigma, X2 / sigma, p=2)
+    # https://scikit-learn.org/stable/modules/generated/sklearn.metrics.pairwise.laplacian_kernel.html
+    pairwise_dists = torch.cdist(X1 / sigma, X2 / sigma, p=1)
     return torch.exp(-pairwise_dists)
 
 
@@ -58,6 +58,8 @@ def naive_diff_matern_kernel(X1, X2, sigma, nu):
         K = (1.0 + K + K**2 / 3.0) * torch.exp(-K)
     elif nu == np.inf:
         K = torch.exp(-(pairwise_dists**2) / 2.0)
+    else:
+        raise ValueError(nu)
     return K
 
 

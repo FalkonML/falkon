@@ -11,6 +11,7 @@ notebooks/logs/
 *.xml
 
 *.json
+*.DS_Store
 *.csv
 *.png
 *.bkp

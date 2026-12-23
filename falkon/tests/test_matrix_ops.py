@@ -7,17 +7,14 @@ import scipy
 import torch
 
 from falkon.la_helpers import copy_triang, mul_triang, potrf, square_norm, trsm, vec_mul_triang, zero_triang
-from falkon.tests.conftest import fix_mat
+from falkon.tests.conftest import CUDA_MARK, fix_mat
 from falkon.tests.gen_random import gen_random, gen_random_pd
-from falkon.utils import decide_cuda
 from falkon.utils.tensor_helpers import create_same_stride, move_tensor
 
 
 @pytest.mark.parametrize("order", ["F", "C"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not decide_cuda(), reason="No GPU found."))]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=CUDA_MARK)])
 class TestNormSquare:
     t = 3
 
@@ -76,9 +73,7 @@ class TestNormSquare:
 
 @pytest.mark.parametrize("order", ["F", "C"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not decide_cuda(), reason="No GPU found."))]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=CUDA_MARK)])
 class TestCopyTriang:
     t = 5
 
@@ -220,9 +215,7 @@ def test_potrf_speed():
 @pytest.mark.parametrize("preserve_diag", [True, False], ids=["preserve", "no-preserve"])
 @pytest.mark.parametrize("upper", [True, False], ids=["upper", "lower"])
 @pytest.mark.parametrize("order", ["F", "C"])
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not decide_cuda(), reason="No GPU found."))]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=CUDA_MARK)])
 class TestMulTriang:
     t = 50
 
@@ -287,11 +280,11 @@ class TestMulTriang:
             "C",
             "cuda:0",
             marks=[
-                pytest.mark.skipif(not decide_cuda(), reason="No GPU found."),
+                CUDA_MARK,
                 pytest.mark.xfail(reason="cuda TRSM expects F-contiguous A"),
             ],
         ),
-        pytest.param("F", "cuda:0", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")]),
+        pytest.param("F", "cuda:0", marks=[CUDA_MARK]),
     ],
 )
 class TestTrsm:
@@ -374,9 +367,7 @@ class TestVecMulTriang:
     @pytest.mark.parametrize("order", ["F", "C"])
     @pytest.mark.parametrize("upper", [True, False], ids=["upper", "lower"])
     @pytest.mark.parametrize("side", [0, 1], ids=["side0", "side1"])
-    @pytest.mark.parametrize(
-        "device", ["cpu", pytest.param("cuda:0", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")])]
-    )
+    @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=[CUDA_MARK])])
     def test_all_combos(self, mat, vec, order, device, upper, side):
         exp_output = self.exp_vec_mul_triang(mat, vec, upper, side)
 
@@ -400,7 +391,7 @@ class TestVecMulTriang:
         torch.testing.assert_close(exp_output, out, msg="Vec 1D ordering failed")
 
     @pytest.mark.benchmark
-    @pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+    @CUDA_MARK
     def test_large(self):
         t = 20_000
         num_rep = 5

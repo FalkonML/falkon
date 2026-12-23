@@ -6,19 +6,18 @@ import torch
 
 from falkon.center_selection import UniformSelector
 from falkon.kernels import GaussianKernel, PrecomputedKernel
-from falkon.optim.conjgrad import ConjugateGradient, FalkonConjugateGradient
+from falkon.optim.conjgrad import ConjugateGradient
+from falkon.optim.falkon import FalkonConjugateGradient
 from falkon.options import FalkonOptions
 from falkon.preconditioner import FalkonPreconditioner
+from falkon.tests.conftest import CUDA_MARK
 from falkon.tests.gen_random import gen_random, gen_random_pd
-from falkon.utils import decide_cuda
 from falkon.utils.tensor_helpers import create_same_stride, move_tensor
 
 
 @pytest.mark.full
 @pytest.mark.parametrize("order", ["F", "C"])
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not decide_cuda(), reason="No GPU found."))]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=CUDA_MARK)])
 class TestConjugateGradient:
     t = 200
 
@@ -68,9 +67,7 @@ class TestConjugateGradient:
         np.testing.assert_allclose(expected, x.cpu().numpy(), rtol=1e-6)
 
 
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not decide_cuda(), reason="No GPU found."))]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=CUDA_MARK)])
 class TestFalkonConjugateGradient:
     basic_opt = FalkonOptions(use_cpu=True, keops_active="no")
     N = 500

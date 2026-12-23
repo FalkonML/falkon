@@ -4,7 +4,7 @@ import torch
 import falkon
 from falkon.kernels import KeopsKernelMixin
 from falkon.kernels.diff_kernel import DiffKernel
-from falkon.la_helpers import square_norm
+from falkon.la_helpers import manhattan_dist, square_norm
 from falkon.mmv_ops.utils import get_cublas_extra_mem
 from falkon.options import FalkonOptions
 from falkon.utils.helpers import sizeof_dtype
@@ -136,17 +136,14 @@ def laplacian_core(mat1: torch.Tensor, mat2: torch.Tensor, out: torch.Tensor | N
         return _distancek_diag(mat1, out)
     # Move hparams
     sigma = sigma.to(device=mat1.device, dtype=mat1.dtype)
+
     mat1_div_sig = mat1 / sigma
     mat2_div_sig = mat2 / sigma
-    norm_sq_mat1 = square_norm(mat1_div_sig, -1, True)  # b*n*1
-    norm_sq_mat2 = square_norm(mat2_div_sig, -1, True)  # b*m*1
-    orig_out = out
-    out = _sq_dist(mat1_div_sig, mat2_div_sig, norm_sq_mat1, norm_sq_mat2, out)
-    out.sqrt_()  # Laplacian: sqrt of squared-difference
-    # The gradient calculation needs the output of sqrt_ so we can't overwrite it when
-    # differentiability is required.
-    # TODO: We could be more explicit in the parameters about whether the gradient is or isn't needed
-    if orig_out is None:
+
+    out_is_none = out is None
+    # When out is None, the distances are differentiable (if the inputs require grad).
+    out = manhattan_dist(mat1_div_sig, mat2_div_sig, out)
+    if out_is_none:
         out = out.neg()
     else:
         out.neg_()
@@ -161,9 +158,7 @@ def matern_core(
         return _distancek_diag(mat1, out)
     # Move hparams
     sigma = sigma.to(device=mat1.device, dtype=mat1.dtype)
-    if nu == 0.5:
-        return laplacian_core(mat1, mat2, out, diag, sigma)
-    elif nu == float("inf"):
+    if nu == float("inf"):
         return rbf_core(mat1, mat2, out, diag, sigma)
     orig_out = out
     mat1_div_sig = mat1 / sigma
@@ -172,7 +167,14 @@ def matern_core(
     norm_sq_mat2 = square_norm(mat2_div_sig, -1, True)  # b*m*1
 
     out = _sq_dist(mat1_div_sig, mat2_div_sig, norm_sq_mat1, norm_sq_mat2, out)
-    if nu == 1.5:
+    if nu == 0.5:
+        out = out.sqrt_()
+        if orig_out is None:
+            out = out.neg()
+        else:
+            out = out.neg_()
+        out.exp_()
+    elif nu == 1.5:
         # (1 + sqrt(3)*D) * exp(-sqrt(3)*D))
         out.sqrt_()
         # TODO: We could be more explicit in the parameters about whether the gradient
@@ -322,7 +324,7 @@ class LaplacianKernel(DiffKernel, KeopsKernelMixin):
 
     .. math::
 
-        k(x, x') = \exp{-\frac{\lVert x - x' \rVert}{\sigma}}
+        k(x, x') = \exp{-\frac{\lVert x - x' \rVert_1}{\sigma}}
 
     """
 
@@ -336,7 +338,8 @@ class LaplacianKernel(DiffKernel, KeopsKernelMixin):
         super().__init__(self.kernel_name, opt, core_fn=laplacian_core, sigma=sigma)
 
     def keops_mmv_impl(self, X1, X2, v, kernel, out, opt, kwargs_m1, kwargs_m2):
-        formula = "Exp(-Sqrt(SqDist(x1 / g, x2 / g))) * v"
+        # formula = "Exp(-Sum(Abs(x1 - x2))/g) * v"
+        formula = "Exp(-Sum(Abs((x1 / g) - (x2 / g)))) * v"
         aliases = [
             f"x1 = Vi({X1.shape[1]})",
             f"x2 = Vj({X2.shape[1]})",
@@ -368,9 +371,8 @@ class MaternKernel(DiffKernel, KeopsKernelMixin):
     r"""Class for computing the Matern kernel, and related kernel-vector products.
 
     The Matern kernels define a generic class of kernel functions which includes the
-    Laplacian and Gaussian kernels. The class is parametrized by 'nu'. When ``nu = 0.5``
-    this kernel is equivalent to the Laplacian kernel, when ``nu = float('inf')``, the
-    Matern kernel is equivalent to the Gaussian kernel.
+    Laplacian and Gaussian kernels. The class is parametrized by 'nu'.
+    When ``nu = float('inf')``, the Matern kernel is equivalent to the Gaussian kernel.
 
     This class implements the Matern kernel only for the values of nu which have a closed
     form solution, which are 0.5, 1.5, 2.5, and infinity.

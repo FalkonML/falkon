@@ -1,3 +1,11 @@
-from .conjgrad import ConjugateGradient, FalkonConjugateGradient, Optimizer
+from .bloks import BloksConjugateGradient
+from .conjgrad import ConjugateGradient, Optimizer, PreconditionedConjugateGradient
+from .falkon import FalkonConjugateGradient
 
-__all__ = ("Optimizer", "ConjugateGradient", "FalkonConjugateGradient")
+__all__ = (
+    "Optimizer",
+    "ConjugateGradient",
+    "PreconditionedConjugateGradient",
+    "FalkonConjugateGradient",
+    "BloksConjugateGradient",
+)

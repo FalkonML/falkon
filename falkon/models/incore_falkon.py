@@ -13,7 +13,7 @@ from falkon.preconditioner import FalkonPreconditioner
 from falkon.utils.devices import get_device_info
 from falkon.utils.helpers import check_same_device
 
-from .falkon import Falkon
+from . import Falkon
 
 __all__ = ("InCoreFalkon",)
 

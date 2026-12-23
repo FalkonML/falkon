@@ -5,9 +5,8 @@ from scipy.linalg import blas as sclb
 from torch.profiler import ProfilerActivity, profile
 
 from falkon.la_helpers import trsm
-from falkon.tests.conftest import fix_mat
+from falkon.tests.conftest import CUDA_MARK, fix_mat
 from falkon.tests.gen_random import gen_random
-from falkon.utils import decide_cuda
 from falkon.utils.tensor_helpers import move_tensor
 
 M = 100
@@ -33,7 +32,7 @@ def arr():
     "device",
     [
         pytest.param("cpu"),
-        pytest.param("cuda:0", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")]),
+        pytest.param("cuda:0", marks=[CUDA_MARK]),
     ],
 )
 def test_trsm_wrapper(mat, arr, dtype, order, device, lower, transpose):

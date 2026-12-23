@@ -226,7 +226,7 @@ class Kernel(torch.nn.Module, ABC):
         opt: FalkonOptions | None = None,
         kwargs_m1: dict[str, torch.Tensor] | None = None,
         kwargs_m2: dict[str, torch.Tensor] | None = None,
-    ):
+    ) -> torch.Tensor:
         # noinspection PyShadowingNames
         """Compute matrix-vector multiplications where the matrix is the current kernel.
 
@@ -334,7 +334,7 @@ class Kernel(torch.nn.Module, ABC):
         opt: FalkonOptions | None = None,
         kwargs_m1: dict[str, torch.Tensor] | None = None,
         kwargs_m2: dict[str, torch.Tensor] | None = None,
-    ):
+    ) -> torch.Tensor:
         # noinspection PyShadowingNames
         """Compute double matrix-vector multiplications where the matrix is the current kernel.
 

@@ -1,3 +1,4 @@
+import time
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -13,8 +14,6 @@ from falkon.kernels.keops_helpers import should_use_keops
 from falkon.utils import check_random_generator, decide_cuda, devices
 from falkon.utils.helpers import check_same_dtype, sizeof_dtype
 from falkon.utils.tensor_helpers import is_f_contig
-
-_tensor_type = torch.Tensor
 
 
 class FalkonBase(base.BaseEstimator, ABC):
@@ -77,11 +76,11 @@ class FalkonBase(base.BaseEstimator, ABC):
 
     def _get_callback_fn(
         self,
-        X: _tensor_type | None,
+        X: torch.Tensor | None,
         Y: torch.Tensor | None,
-        Xts: _tensor_type | None,
+        Xts: torch.Tensor | None,
         Yts: torch.Tensor | None,
-        ny_points: _tensor_type,
+        ny_points: torch.Tensor,
         precond: falkon.preconditioner.Preconditioner,
     ):
         """Returns the callback function for CG iterations.
@@ -100,23 +99,32 @@ class FalkonBase(base.BaseEstimator, ABC):
             # train_time is the cumulative training time (excludes time for this function)
             self.fit_times_.append(self.fit_times_[0] + train_time)
             if it % self.error_every != 0:
-                print(f"Iteration {it:3d} - Elapsed {self.fit_times_[-1]:.2f}s", flush=True)
+                print(f"[{it:3d}] Elapsed (train) {self.fit_times_[-1]:.2f}s", flush=True)
                 return
             err_str = "training" if Xts is None or Yts is None else "validation"
             alpha = self._params_to_original_space(beta, precond)
             # Compute error: can be train or test
             if Xts is not None and Yts is not None:
+                val_s = time.time()
                 pred = self._predict(Xts, ny_points, alpha)
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                val_time = time.time() - val_s
                 err = self.error_fn(Yts, pred)
             else:
                 assert X is not None and Y is not None
+                val_s = time.time()
                 pred = self._predict(X, ny_points, alpha)
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                val_time = time.time() - val_s
                 err = self.error_fn(Y, pred)
             err_name = "error"
             if isinstance(err, tuple) and len(err) == 2:
                 err, err_name = err
             print(
-                f"Iteration {it:3d} - Elapsed {self.fit_times_[-1]:.2f}s - {err_str} {err_name}: {str(err)}",
+                f"[{it:3d}] Elapsed (train) {self.fit_times_[-1]:.2f}s, "
+                f"(val) {val_time:.2f}s - {err_str} {err_name}: {str(err)}",
                 flush=True,
             )
             self.val_errors_.append(err)
@@ -124,8 +132,8 @@ class FalkonBase(base.BaseEstimator, ABC):
         return val_cback
 
     def _check_fit_inputs(
-        self, X: _tensor_type, Y: torch.Tensor, Xts: _tensor_type | None, Yts: torch.Tensor | None
-    ) -> tuple[_tensor_type, torch.Tensor, _tensor_type | None, torch.Tensor | None]:
+        self, X: torch.Tensor, Y: torch.Tensor, Xts: torch.Tensor | None, Yts: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         if X.shape[0] != Y.shape[0]:
             raise ValueError(f"X and Y must have the same number of samples (found {X.shape[0]} and {Y.shape[0]})")
         if Y.dim() == 1:
@@ -133,7 +141,7 @@ class FalkonBase(base.BaseEstimator, ABC):
         if Y.dim() != 2:
             raise ValueError(f"Y is expected 1D or 2D. Found {Y.dim()}D.")
         if not check_same_dtype(X, Y):
-            raise TypeError("X and Y must have the same data-type.")
+            raise TypeError(f"X and Y must have the same data-type. Found {X.dtype} and {Y.dtype}")
 
         # If KeOps is used, data must be C-contiguous.
         if should_use_keops(X, X, self.options):
@@ -144,7 +152,7 @@ class FalkonBase(base.BaseEstimator, ABC):
 
         return X, Y, Xts, Yts
 
-    def _check_predict_inputs(self, X: _tensor_type) -> _tensor_type:
+    def _check_predict_inputs(self, X: torch.Tensor) -> torch.Tensor:
         if self.alpha_ is None or self.ny_points_ is None:
             raise RuntimeError("Falkon has not been trained. `predict` must be called after `fit`.")
         if should_use_keops(X, self.ny_points_, self.options):

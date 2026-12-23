@@ -8,7 +8,7 @@ import torch
 from falkon.kernels import GaussianKernel
 from falkon.options import FalkonOptions
 from falkon.preconditioner import FalkonPreconditioner
-from falkon.tests.conftest import fix_mat
+from falkon.tests.conftest import CUDA_MARK, fix_mat
 from falkon.tests.gen_random import gen_random
 from falkon.utils import decide_cuda
 from falkon.utils.tensor_helpers import move_tensor
@@ -93,7 +93,7 @@ def gram(kernel, mat):
 
 @pytest.mark.parametrize(
     "cpu",
-    [pytest.param(True), pytest.param(False, marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")])],
+    [pytest.param(True), pytest.param(False, marks=[CUDA_MARK])],
     ids=["cpu", "gpu"],
 )
 class TestFalkonPreconditioner:
@@ -132,7 +132,7 @@ class TestFalkonPreconditioner:
 
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("dtype", [np.float32, pytest.param(np.float64, marks=pytest.mark.full())])
-@pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")
+@CUDA_MARK
 def test_incore(mat, kernel, gram, dtype, order, rtol):
     opt = FalkonOptions(no_single_kernel=True, use_cpu=False, cpu_preconditioner=False)
     _rtol = rtol[dtype]

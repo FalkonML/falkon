@@ -3,8 +3,8 @@ import pytest
 import torch
 
 from falkon.center_selection import UniformSelector
+from falkon.tests.conftest import CUDA_MARK
 from falkon.tests.gen_random import gen_random
-from falkon.utils import decide_cuda
 
 M = 500
 D = 20
@@ -30,7 +30,7 @@ def uniform_sel() -> UniformSelector:
     "device",
     [
         pytest.param("cpu"),
-        pytest.param("cuda:0", marks=[pytest.mark.skipif(not decide_cuda(), reason="No GPU found.")]),
+        pytest.param("cuda:0", marks=[CUDA_MARK]),
     ],
 )
 def test_c_order(uniform_sel, rowmaj_arr, device):

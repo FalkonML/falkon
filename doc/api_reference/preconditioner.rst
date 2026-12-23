@@ -21,6 +21,15 @@ FalkonPreconditioner
     :members:
     :inherited-members: ABC
 
+
+BloksPreconditioner
+~~~~~~~~~~~~~~~~~~~
+
+.. autoclass:: BloksPreconditioner
+    :members:
+    :inherited-members: ABC
+
+
 LogisticPreconditioner
 ~~~~~~~~~~~~~~~~~~~~~~
 
