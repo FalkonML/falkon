@@ -141,7 +141,7 @@ class PreconditionedConjugateGradient(Optimizer):
                     # P = R + P @ diag(mul)
                     beta_multiplier = (rs_norms[-1] / (rs_norms[-2] + m_eps)).reshape(1, -1)
                     p = p.mul_(beta_multiplier).add_(s)
-                
+
                 e_train += timer.toc_val()
 
             with TicToc("PCG callback", debug=False):

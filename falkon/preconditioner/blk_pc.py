@@ -9,7 +9,9 @@ from .preconditioner import Preconditioner
 
 
 class BloksPreconditioner(Preconditioner):
-    def __init__(self, penalty: float, kernel, data_size: int, block_size: int, recompute_blocks: bool, opt: FalkonOptions):
+    def __init__(
+        self, penalty: float, kernel, data_size: int, block_size: int, recompute_blocks: bool, opt: FalkonOptions
+    ):
         super().__init__()
         self.params = opt
         self._use_cuda = decide_cuda(self.params) and not self.params.cpu_preconditioner
