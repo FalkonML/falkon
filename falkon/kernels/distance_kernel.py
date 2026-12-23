@@ -158,8 +158,6 @@ def matern_core(
         return _distancek_diag(mat1, out)
     # Move hparams
     sigma = sigma.to(device=mat1.device, dtype=mat1.dtype)
-    # if nu == 0.5:
-    #     return laplacian_core(mat1, mat2, out, diag, sigma)
     if nu == float("inf"):
         return rbf_core(mat1, mat2, out, diag, sigma)
     orig_out = out
@@ -170,7 +168,12 @@ def matern_core(
 
     out = _sq_dist(mat1_div_sig, mat2_div_sig, norm_sq_mat1, norm_sq_mat2, out)
     if nu == 0.5:
-        out.sqrt_().neg_().exp_()
+        out = out.sqrt_()
+        if orig_out is None:
+            out = out.neg()
+        else:
+            out = out.neg_()
+        out.exp_()
     elif nu == 1.5:
         # (1 + sqrt(3)*D) * exp(-sqrt(3)*D))
         out.sqrt_()
